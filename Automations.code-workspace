@@ -1,0 +1,39 @@
+{
+    "folders": [
+        {
+            "name": "Automations",
+            "path": "."
+        }
+    ],
+    "settings": {
+        "files.eol": "\n",
+        "python.defaultInterpreterPath": "python3",
+        "python.analysis.typeCheckingMode": "basic",
+        "python.analysis.autoImportCompletions": true,
+        "python.terminal.activateEnvironment": true,
+        "files.associations": {
+            "*.service": "systemd-unit-file"
+        },
+        "[python]": {
+            "editor.defaultFormatter": "charliermarsh.ruff",
+            "editor.codeActionsOnSave": {
+                "source.organizeImports": "explicit"
+            }
+        },
+        "[shellscript]": {
+            "editor.insertSpaces": true,
+            "editor.tabSize": 4
+        }
+    },
+    "extensions": {
+        "recommendations": [
+            "ms-python.python",
+            "ms-python.vscode-pylance",
+            "ms-python.debugpy",
+            "charliermarsh.ruff",
+            "timonwong.shellcheck",
+            "coolbear.systemd-unit-file",
+            "ms-vscode-remote.remote-ssh"
+        ]
+    }
+}

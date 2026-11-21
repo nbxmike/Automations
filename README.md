@@ -16,7 +16,7 @@ I do not think that anyone will want to use my automations as is.  I am publishi
 
 The Python automations and their `.service` files are in `Actions/`. They run under systemd; the shell scripts install dependencies, validate Python syntax, install or reinstall services, and remove stale service units.
 
-Zigbee2MQTT, Tasmota, , and phone-presence state across a Mosquitto broker and an Omada network controller.
+Zigbee2MQTT, Tasmota, and phone-presence state across a Mosquitto broker and an Omada network controller.
 ## Integrations
 
 - Raspberry Pi running Linux and systemd
@@ -34,6 +34,24 @@ Runtime credentials are supplied through a local `automation_credentials.py` mod
 For installation prerequisites, the configuration template, service commands, Android Wi-Fi MAC guidance, and maintenance procedures, see [AUTOMATION_INSTRUCTIONS.md](AUTOMATION_INSTRUCTIONS.md). Omada-specific setup and permissions are also documented in [OMADA_SETUP.md](OMADA_SETUP.md) and [OMADA_PERMISSION_CHECKLIST.md](OMADA_PERMISSION_CHECKLIST.md).
 
 The dependency installer uses the host's APT packages for Python, Paho MQTT, and Astral. Install dependencies before enabling services. The detailed instructions describe the expected `/home/pi/automations` deployment path, `Actions/` directory, and service installation workflow.
+
+## Second Machine Setup (VS Code)
+
+`Automations.code-workspace` sets the folder, editor settings, and recommended extensions. It does not create a VS Code profile, so opening the workspace file is enough. Clone or pull the repository, then open the workspace file in VS Code.
+
+> **Copy this prompt into Copilot on the second machine:**
+>
+> ```text
+> In this repository, open Automations.code-workspace in VS Code and confirm
+> that the recommended extensions (Python, Pylance, debugpy, Ruff, ShellCheck,
+> systemd unit file, and Remote SSH) are installed. Install any that are
+> missing. The workspace sets python.defaultInterpreterPath to "python3", which
+> may not exist on Windows; if so, point it to the installed Python interpreter
+> in the workspace settings. Do not create or edit automation_credentials.py,
+> and do not commit any secrets. Report what you changed.
+> ```
+
+If the second machine is Windows, the `python3` interpreter setting usually needs changing. The Raspberry Pi scripts themselves still run on Linux under systemd.
 
 ## diyHue Device Monitor
 

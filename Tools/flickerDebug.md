@@ -88,6 +88,101 @@ journalctl -f -o short-iso \
 
 Press Ctrl+C to stop viewing. This does not stop the services or their logging.
 
+## Zigbee2MQTT Strip Events
+
+The raw Zigbee reports for the LED strip controllers appear only in the
+Zigbee2MQTT debug log. Enabling it is a configuration change, so it is not
+done by default.
+
+### Enable Debug Logging
+
+1. Open Zigbee2MQTT's `data/configuration.yaml`. The path depends on how it
+   was installed, for example `/opt/zigbee2mqtt/data/configuration.yaml`.
+2. Under the `advanced:` key, set the log level:
+
+   ```yaml
+   advanced:
+     log_level: debug
+   ```
+
+   Add the key if `advanced:` is missing. Keep the indentation, because YAML
+   is whitespace-sensitive.
+3. Restart the service and confirm it started cleanly:
+
+   ```sh
+   sudo systemctl restart zigbee2mqtt
+   systemctl status zigbee2mqtt --no-pager
+   ```
+
+Debug logging is verbose. Return `log_level` to `info` and restart when the
+investigation is finished.
+
+### Keep The Journal
+
+Zigbee2MQTT logs go to the systemd journal, which may discard older entries.
+Make it persistent and bounded:
+
+```sh
+sudo mkdir -p /var/log/journal
+sudo nano /etc/systemd/journald.conf
+```
+
+Set these values under `[Journal]`, then restart journald:
+
+```ini
+Storage=persistent
+SystemMaxUse=2G
+```
+
+```sh
+sudo systemctl restart systemd-journald
+journalctl --disk-usage
+```
+
+Adjust `SystemMaxUse` if the disk has less room.
+
+### Watch for these patterns:
+
+- `"61440"` reports, which are manufacturer-specific attributes.
+- `"onOff":0` reports, which are OFF messages sent by the device itself.
+- Brightness values above 254, which the controller reports out of range.
+
+```sh
+journalctl -u zigbee2mqtt -f -o short-iso | grep -E '"61440"|"onOff":0|"brightness":(25[5-9]|2[6-9][0-9]|[3-9][0-9]{2,})'
+```
+
+Press Ctrl+C to stop viewing. Remove `-f` and add `--since` and `--until` to
+search a saved window instead.
+
+### Investigation Strategy
+
+The goal is to find out whether the strips switch themselves OFF after a
+period of inactivity, and what the controller reports just before that.
+
+1. **Collect a baseline.** Leave debug logging on for at least a few weeks so
+   that several cold periods, including overnight ones, are captured.
+2. **Record each incident.** For every unexpected OFF or missed morning
+   trigger, note the time and which strip was affected.
+3. **Capture the context.** For each incident, search the window around it
+   with the same filter, and also look at the morning script's commands:
+
+   ```sh
+   journalctl -u kitchen_early_morning_on.service --since "..." --until "..." -o short-iso --no-pager | grep -E 'Sent early-morning|Leaving'
+   ```
+
+4. **Check the sequence.** Look at the last ON command sent to each strip, and
+   at what the controller reported before its OFF: a `61440` report, a
+   brightness above 254, or a plain `"onOff":0`. Note how long the strip was
+   idle beforehand.
+5. **Compare the Zigbee2MQTT version.** Confirm it includes the fix for the
+   out-of-range level errors discussed in #22078.
+6. **Change one thing at a time.** Only run experiments after the baseline is
+   understood, and record each change with its date.
+
+Matches show the controller's own reports, not the cause. Treat a pattern as
+a lead, and confirm it across several incidents before changing the
+automation.
+
 ## What To Look For
 
 - Router `Forwarded` entries show commands sent from the virtual kitchen
