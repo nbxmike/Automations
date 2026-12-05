@@ -28,6 +28,11 @@ STRIP_TOPICS = [
     "zigbee2mqtt/Sink LED Strip/set",
 ]
 DIMMER_SET_TOPIC = "girier01/11/set"
+# Tasmota CCT strip: Dimmer is 0-100 and CT is 153-500 mireds.
+TASMOTA_STRIP_BACKLOG_TOPIC = "cmnd/KitchenCombinedStrip/Backlog0"
+ZIGBEE_BRIGHTNESS_MAX = 254
+TASMOTA_CT_MIN = 153
+TASMOTA_CT_MAX = 500
 
 # Virtual kitchen-device observation topics.
 KITCHEN_VIRTUAL_DEVICE_NAMES = (
@@ -91,6 +96,18 @@ def _normalize_bool(value):
     return None
 
 
+def _tasmota_light_command(command, transition_seconds):
+    """Prefix a light command with one-shot fade settings (Speed is 0.5s steps)."""
+    speed = max(1, min(40, round(transition_seconds * 2)))
+    return f"Fade2 1; Speed2 {speed}; {command}"
+
+
+def _zigbee_to_tasmota_dimmer(brightness):
+    if brightness <= 0:
+        return 0
+    return max(1, min(100, round(brightness * 100 / ZIGBEE_BRIGHTNESS_MAX)))
+
+
 def _is_nighttime():
     """Return True between sunset and sunrise in local time."""
     global missing_sun_config_logged
@@ -133,6 +150,13 @@ async def _apply_defaults_after_delay(client):
             )
             for topic in STRIP_TOPICS:
                 client.publish(topic, payload)
+            client.publish(
+                TASMOTA_STRIP_BACKLOG_TOPIC,
+                _tasmota_light_command(
+                    f"Dimmer {_zigbee_to_tasmota_dimmer(DEFAULT_BRIGHTNESS)}",
+                    TRANSITION_SECONDS,
+                ),
+            )
             client.publish(DIMMER_SET_TOPIC, payload)
             logging.info(
                 "Applied default brightness=%s to kitchen devices after manual ON.",
@@ -151,6 +175,11 @@ async def _apply_defaults_after_delay(client):
             )
             for topic in STRIP_TOPICS:
                 client.publish(topic, color_payload)
+            tasmota_ct = max(TASMOTA_CT_MIN, min(TASMOTA_CT_MAX, target_color_temp))
+            client.publish(
+                TASMOTA_STRIP_BACKLOG_TOPIC,
+                _tasmota_light_command(f"CT {tasmota_ct}", TRANSITION_SECONDS),
+            )
             logging.info(
                 "Applied default color_temp=%s to kitchen strips after manual ON.",
                 target_color_temp,

@@ -33,6 +33,18 @@ STRIP_STATE_TOPICS = [
 STRIP_GET_TOPICS = [f"{topic}/get" for topic in STRIP_STATE_TOPICS]
 DIMMER_SET_TOPIC = "girier01/11/set"
 DIMMER_STATE_TOPIC = "girier01/11/get"
+# Tasmota CCT strip: Dimmer is 0-100 and CT is 153-500 mireds.
+TASMOTA_STRIP_NAME = "KitchenCombinedStrip"
+TASMOTA_STRIP_BACKLOG_TOPIC = f"cmnd/{TASMOTA_STRIP_NAME}/Backlog0"
+TASMOTA_STRIP_STATE_REQUEST_TOPIC = f"cmnd/{TASMOTA_STRIP_NAME}/STATE"
+TASMOTA_STRIP_STATE_TOPICS = (
+    f"stat/{TASMOTA_STRIP_NAME}/RESULT",
+    f"tele/{TASMOTA_STRIP_NAME}/STATE",
+)
+TASMOTA_STRIP_STATE_KEY = TASMOTA_STRIP_NAME
+ZIGBEE_BRIGHTNESS_MAX = 254
+TASMOTA_CT_MIN = 153
+TASMOTA_CT_MAX = 500
 GARDEN_LIGHTS_SET_TOPIC = "zigbee2mqtt/GardenLights/set"
 GARDEN_LIGHTS_STATE_TOPIC = "zigbee2mqtt/GardenLights"
 GARDEN_PATH_SET_TOPIC = "zigbee2mqtt/gardenPath/set"
@@ -65,6 +77,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 
 last_motion_state: Dict[str, Optional[bool]] = {topic: None for topic in PRESENCE_SENSOR_TOPICS}
 device_state: Dict[str, Optional[bool]] = {topic: None for topic in DEVICE_STATE_TOPICS}
+device_state[TASMOTA_STRIP_STATE_KEY] = None
 missing_sun_config_logged = False
 
 
@@ -113,6 +126,23 @@ def _extract_power_state(data):
     return None
 
 
+def _extract_tasmota_power_state(data):
+    """Return power bool from a Tasmota RESULT/STATE payload, otherwise None."""
+    if not isinstance(data, dict):
+        return None
+    for key in ("POWER", "POWER1"):
+        state = data.get(key)
+        if isinstance(state, str) and state.upper() in {"ON", "OFF"}:
+            return state.upper() == "ON"
+    return None
+
+
+def _zigbee_to_tasmota_dimmer(brightness):
+    if brightness <= 0:
+        return 0
+    return max(1, min(100, round(brightness * 100 / ZIGBEE_BRIGHTNESS_MAX)))
+
+
 def _is_before_sunrise_after_five_am():
     """Return True when local time is between 05:00 and sunrise."""
     global missing_sun_config_logged
@@ -158,6 +188,17 @@ def send_early_morning_on_command(client):
         logging.info(
             f"Sent early-morning ON command to {topic}: "
             f"Brightness={MORNING_BRIGHTNESS}, ColorTemp={MORNING_COLOR_TEMP}"
+        )
+
+    if device_state.get(TASMOTA_STRIP_STATE_KEY) is True:
+        logging.info(f"Leaving strip already ON: {TASMOTA_STRIP_NAME}")
+    else:
+        tasmota_dimmer = _zigbee_to_tasmota_dimmer(MORNING_BRIGHTNESS)
+        tasmota_ct = max(TASMOTA_CT_MIN, min(TASMOTA_CT_MAX, MORNING_COLOR_TEMP))
+        tasmota_backlog = f"Dimmer {tasmota_dimmer}; CT {tasmota_ct}"
+        client.publish(TASMOTA_STRIP_BACKLOG_TOPIC, tasmota_backlog)
+        logging.info(
+            f"Sent early-morning ON command to {TASMOTA_STRIP_BACKLOG_TOPIC}: {tasmota_backlog}"
         )
 
     if device_state.get(DIMMER_STATE_TOPIC) is not True:
@@ -228,6 +269,20 @@ def on_message(client, userdata, msg):
                 send_early_morning_on_command(client)
             return
 
+        if msg.topic in TASMOTA_STRIP_STATE_TOPICS:
+            power_state = _extract_tasmota_power_state(data)
+            if power_state is None:
+                return
+
+            previous_state = device_state.get(TASMOTA_STRIP_STATE_KEY)
+            device_state[TASMOTA_STRIP_STATE_KEY] = power_state
+
+            if previous_state != power_state:
+                logging.info(
+                    f"Device state changed: {TASMOTA_STRIP_NAME} -> {'ON' if power_state else 'OFF'}"
+                )
+            return
+
         if msg.topic in DEVICE_STATE_TOPICS:
             power_state = _extract_power_state(data)
             if power_state is None:
@@ -243,7 +298,7 @@ def on_message(client, userdata, msg):
             return
 
     except json.JSONDecodeError:
-        if msg.topic in DEVICE_STATE_TOPICS:
+        if msg.topic in DEVICE_STATE_TOPICS or msg.topic in TASMOTA_STRIP_STATE_TOPICS:
             logging.debug(f"Non-JSON state payload ignored for {msg.topic}: {raw_payload}")
         else:
             logging.error("Failed to parse JSON payload from MQTT message.")
@@ -260,6 +315,9 @@ def _request_light_states(client):
     client.publish(DIMMER_STATE_TOPIC, json.dumps({"state": ""}))
     logging.info(f"Requested state from {DIMMER_STATE_TOPIC}")
 
+    client.publish(TASMOTA_STRIP_STATE_REQUEST_TOPIC, "")
+    logging.info(f"Requested state from {TASMOTA_STRIP_STATE_REQUEST_TOPIC}")
+
 
 def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
@@ -269,6 +327,10 @@ def on_connect(client, userdata, flags, rc, properties=None):
             logging.info(f"Subscribed to {topic}")
 
         for topic in DEVICE_STATE_TOPICS:
+            client.subscribe(topic)
+            logging.info(f"Subscribed to {topic}")
+
+        for topic in TASMOTA_STRIP_STATE_TOPICS:
             client.subscribe(topic)
             logging.info(f"Subscribed to {topic}")
 

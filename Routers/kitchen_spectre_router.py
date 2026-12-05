@@ -16,11 +16,14 @@ STRIP_TOPICS = [
     "zigbee2mqtt/Sink LED Strip/set",
 ]
 DIMMER_SET_TOPIC = "girier01/11/set"
+# Tasmota CCT strip: Dimmer is 0-100; CT uses the same 153-500 mired range.
+TASMOTA_STRIP_BACKLOG_TOPIC = "cmnd/KitchenCombinedStrip/Backlog0"
 TRANSITION_SECONDS = 0
 BRIGHTNESS_MIN = 1
 BRIGHTNESS_MAX = 254
 COLOR_TEMP_MIN = 153
 COLOR_TEMP_MAX = 500
+ALEXA_COLOR_TEMP_MAX = 454
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 
@@ -74,7 +77,43 @@ def _clamp_color_temp(value):
         parsed = int(float(value))
     except (TypeError, ValueError):
         return None
-    return max(COLOR_TEMP_MIN, min(COLOR_TEMP_MAX, parsed))
+    # Stretch the virtual device's 153-454 range so its warmest step reaches 500.
+    scaled = round(
+        COLOR_TEMP_MIN
+        + (parsed - COLOR_TEMP_MIN)
+        * (COLOR_TEMP_MAX - COLOR_TEMP_MIN)
+        / (ALEXA_COLOR_TEMP_MAX - COLOR_TEMP_MIN)
+    )
+    return max(COLOR_TEMP_MIN, min(COLOR_TEMP_MAX, scaled))
+
+
+def _zigbee_to_tasmota_dimmer(brightness):
+    if brightness <= 0:
+        return 0
+    return max(1, min(100, round(brightness * 100 / BRIGHTNESS_MAX)))
+
+
+def _build_tasmota_backlog(state, brightness, color_temp, transition_seconds):
+    """Translate a Zigbee-style light command into a Tasmota Backlog payload."""
+    if transition_seconds > 0:
+        speed = max(1, min(40, round(transition_seconds * 2)))
+        fade_prefix = f"Fade2 1; Speed2 {speed}; "
+    else:
+        fade_prefix = "Fade2 0; "
+
+    commands = []
+    # Dimmer/CT power the light on, so only send an explicit Power ON without them.
+    if state is True and brightness is None and color_temp is None:
+        commands.append("Power ON")
+    if state is not False:
+        if brightness is not None:
+            commands.append(f"Dimmer {_zigbee_to_tasmota_dimmer(brightness)}")
+        if color_temp is not None:
+            commands.append(f"CT {color_temp}")
+    else:
+        commands.append("Power OFF")
+
+    return "; ".join(fade_prefix + command for command in commands)
 
 
 def _publish_to_physical_devices(
@@ -105,6 +144,17 @@ def _publish_to_physical_devices(
         for topic in STRIP_TOPICS:
             client.publish(topic, strip_json)
             logging.info("Forwarded %s -> %s payload=%s", source_topic, topic, strip_json)
+
+        tasmota_backlog = _build_tasmota_backlog(
+            state, brightness, color_temp, TRANSITION_SECONDS
+        )
+        client.publish(TASMOTA_STRIP_BACKLOG_TOPIC, tasmota_backlog)
+        logging.info(
+            "Forwarded %s -> %s payload=%s",
+            source_topic,
+            TASMOTA_STRIP_BACKLOG_TOPIC,
+            tasmota_backlog,
+        )
 
     if dimmer_payload:
         dimmer_payload["transition"] = TRANSITION_SECONDS

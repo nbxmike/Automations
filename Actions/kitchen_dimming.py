@@ -23,6 +23,19 @@ STRIP_STATE_TOPICS = [
 ]
 DIMMER_SET_TOPIC = "girier01/11/set"
 DIMMER_STATE_TOPIC = "girier01/11/get"
+# Tasmota CCT strip: Dimmer is 0-100 and CT is 153-500 mireds. Its state is
+# tracked internally on the 0-254 scale under TASMOTA_STRIP_STATE_KEY.
+TASMOTA_STRIP_NAME = "KitchenCombinedStrip"
+TASMOTA_STRIP_BACKLOG_TOPIC = f"cmnd/{TASMOTA_STRIP_NAME}/Backlog0"
+TASMOTA_STRIP_STATE_REQUEST_TOPIC = f"cmnd/{TASMOTA_STRIP_NAME}/STATE"
+TASMOTA_STRIP_STATE_TOPICS = (
+    f"stat/{TASMOTA_STRIP_NAME}/RESULT",
+    f"tele/{TASMOTA_STRIP_NAME}/STATE",
+)
+TASMOTA_STRIP_STATE_KEY = TASMOTA_STRIP_NAME
+ZIGBEE_BRIGHTNESS_MAX = 254
+TASMOTA_CT_MIN = 153
+TASMOTA_CT_MAX = 500
 KITCHEN_VIRTUAL_DEVICE_NAMES = (
     "kitchenGhostly",
 )
@@ -35,6 +48,7 @@ MANUAL_BRIGHTNESS_TRIGGER_STATE_TOPICS = {
     for device_name in KITCHEN_VIRTUAL_DEVICE_NAMES
 }
 LIGHT_STATE_TOPICS = STRIP_STATE_TOPICS + [DIMMER_STATE_TOPIC]
+TRACKED_LIGHT_KEYS = LIGHT_STATE_TOPICS + [TASMOTA_STRIP_STATE_KEY]
 SET_TO_STATE_TOPIC = {
     set_topic: state_topic
     for set_topic, state_topic in zip(STRIP_TOPICS, STRIP_STATE_TOPICS)
@@ -57,16 +71,16 @@ idle_task = None
 presence_task = None
 last_presence_state: Optional[bool] = None
 strip_power_state: Dict[str, Optional[bool]] = {
-    topic: None for topic in LIGHT_STATE_TOPICS
+    topic: None for topic in TRACKED_LIGHT_KEYS
 }
 light_brightness: Dict[str, Optional[int]] = {
-    topic: None for topic in LIGHT_STATE_TOPICS
+    topic: None for topic in TRACKED_LIGHT_KEYS
 }
 light_change_sources: Dict[str, Optional[str]] = {
-    topic: None for topic in LIGHT_STATE_TOPICS
+    topic: None for topic in TRACKED_LIGHT_KEYS
 }
-auto_command_pending: Dict[str, bool] = {topic: False for topic in LIGHT_STATE_TOPICS}
-algorithm_dimmed: Dict[str, bool] = {topic: False for topic in LIGHT_STATE_TOPICS}
+auto_command_pending: Dict[str, bool] = {topic: False for topic in TRACKED_LIGHT_KEYS}
+algorithm_dimmed: Dict[str, bool] = {topic: False for topic in TRACKED_LIGHT_KEYS}
 manual_dim_cycle_active = False
 
 
@@ -80,6 +94,32 @@ def generate_client_id():
     hostname = socket.gethostname()
     fixed_label = "KitchenDim"
     return f"{hostname}_{fixed_label}_{MQTT_CLIENT_ID_SUFFIX}"
+
+
+def _zigbee_to_tasmota_dimmer(brightness):
+    if brightness <= 0:
+        return 0
+    return max(1, min(100, round(brightness * 100 / ZIGBEE_BRIGHTNESS_MAX)))
+
+
+def _tasmota_dimmer_to_zigbee(dimmer):
+    return max(0, min(ZIGBEE_BRIGHTNESS_MAX, round(dimmer * ZIGBEE_BRIGHTNESS_MAX / 100)))
+
+
+def _tasmota_light_command(command):
+    """Prefix a light command with one-shot fade settings (Speed is 0.5s steps)."""
+    speed = max(1, min(40, round(TRANSITION_SECONDS * 2)))
+    return f"Fade2 1; Speed2 {speed}; {command}"
+
+
+def _publish_tasmota_strip(client, brightness, color_temp=None):
+    commands = [_tasmota_light_command(f"Dimmer {_zigbee_to_tasmota_dimmer(brightness)}")]
+    if color_temp is not None:
+        tasmota_ct = max(TASMOTA_CT_MIN, min(TASMOTA_CT_MAX, color_temp))
+        commands.append(_tasmota_light_command(f"CT {tasmota_ct}"))
+    backlog = "; ".join(commands)
+    client.publish(TASMOTA_STRIP_BACKLOG_TOPIC, backlog)
+    return backlog
 
 
 def send_dim_command(client):
@@ -101,10 +141,22 @@ def send_dim_command(client):
     dimmer_needs_command = _needs_brightness_command(
         DIMMER_STATE_TOPIC, DIM_BRIGHTNESS
     )
+    tasmota_needs_command = _needs_brightness_command(
+        TASMOTA_STRIP_STATE_KEY, DIM_BRIGHTNESS
+    )
 
-    if not dim_targets and not dimmer_needs_command:
+    if not dim_targets and not dimmer_needs_command and not tasmota_needs_command:
         logging.info("No tracked lights are on. Skipping dim command.")
         return
+
+    if tasmota_needs_command:
+        backlog = _publish_tasmota_strip(client, DIM_BRIGHTNESS, WARM_COLOR_TEMP)
+        algorithm_dimmed[TASMOTA_STRIP_STATE_KEY] = True
+        auto_command_pending[TASMOTA_STRIP_STATE_KEY] = True
+        light_change_sources[TASMOTA_STRIP_STATE_KEY] = "auto"
+        logging.info(
+            "Sent dim command to %s: %s", TASMOTA_STRIP_BACKLOG_TOPIC, backlog
+        )
 
     for topic in dim_targets:
         client.publish(topic, payload)
@@ -159,6 +211,17 @@ def send_brighten_command(client):
         auto_command_pending[state_topic] = True
         light_change_sources[state_topic] = "auto"
         logging.info("Raised kitchen light %s to brightness %s", topic, BRIGHTEN_BRIGHTNESS)
+
+    if _needs_brightness_command(
+        TASMOTA_STRIP_STATE_KEY, BRIGHTEN_BRIGHTNESS, brighten=True
+    ):
+        backlog = _publish_tasmota_strip(client, BRIGHTEN_BRIGHTNESS)
+        algorithm_dimmed[TASMOTA_STRIP_STATE_KEY] = False
+        auto_command_pending[TASMOTA_STRIP_STATE_KEY] = True
+        light_change_sources[TASMOTA_STRIP_STATE_KEY] = "auto"
+        logging.info(
+            "Raised kitchen light %s: %s", TASMOTA_STRIP_BACKLOG_TOPIC, backlog
+        )
 
     if _needs_brightness_command(
         DIMMER_STATE_TOPIC, BRIGHTEN_BRIGHTNESS, brighten=True
@@ -267,6 +330,9 @@ def _needs_brightness_command(state_topic, target, brighten=False):
     current_brightness = light_brightness.get(state_topic)
     if current_brightness is None:
         return True
+    if state_topic == TASMOTA_STRIP_STATE_KEY:
+        # Compare against what the 0-100 Dimmer can actually report back.
+        target = _tasmota_dimmer_to_zigbee(_zigbee_to_tasmota_dimmer(target))
     if brighten:
         return current_brightness < target
     return current_brightness > target
@@ -298,6 +364,26 @@ def _extract_light_status(data) -> Tuple[Optional[bool], Optional[int]]:
         return is_on, brightness
 
     return is_on, None
+
+
+def _extract_tasmota_light_status(data) -> Tuple[Optional[bool], Optional[int]]:
+    """Return power and 0-254 brightness from a Tasmota RESULT/STATE payload."""
+    if not isinstance(data, dict):
+        return None, None
+
+    is_on = None
+    for key in ("POWER", "POWER1"):
+        state = data.get(key)
+        if isinstance(state, str) and state.upper() in {"ON", "OFF"}:
+            is_on = state.upper() == "ON"
+            break
+
+    brightness = None
+    dimmer = data.get("Dimmer")
+    if isinstance(dimmer, (int, float)):
+        brightness = _tasmota_dimmer_to_zigbee(dimmer)
+
+    return is_on, brightness
 
 
 async def handle_idle(client):
@@ -381,51 +467,59 @@ def on_message(client, userdata, msg, loop):
                 _cancel_presence_timer_if_running("presence cleared")
                 logging.info("Room empty, lights are off; idle timer not started.")
 
-        elif msg.topic in LIGHT_STATE_TOPICS:
-            light_is_on, brightness = _extract_light_status(data)
-            if light_is_on is None and brightness is None:
-                logging.info("Ignoring light update without state data on %s", msg.topic)
-                return
+        elif msg.topic in LIGHT_STATE_TOPICS or msg.topic in TASMOTA_STRIP_STATE_TOPICS:
+            if msg.topic in TASMOTA_STRIP_STATE_TOPICS:
+                light_key = TASMOTA_STRIP_STATE_KEY
+                light_is_on, brightness = _extract_tasmota_light_status(data)
+                if light_is_on is None and brightness is None:
+                    # Tasmota RESULT also carries replies such as Fade2/Speed2.
+                    return
+            else:
+                light_key = msg.topic
+                light_is_on, brightness = _extract_light_status(data)
+                if light_is_on is None and brightness is None:
+                    logging.info("Ignoring light update without state data on %s", msg.topic)
+                    return
 
-            previous_state = strip_power_state.get(msg.topic)
-            previous_brightness = light_brightness.get(msg.topic)
+            previous_state = strip_power_state.get(light_key)
+            previous_brightness = light_brightness.get(light_key)
             if light_is_on is not None:
-                strip_power_state[msg.topic] = light_is_on
+                strip_power_state[light_key] = light_is_on
             if brightness is not None:
-                light_brightness[msg.topic] = brightness
+                light_brightness[light_key] = brightness
 
             if light_is_on is None:
-                light_is_on = strip_power_state.get(msg.topic)
+                light_is_on = strip_power_state.get(light_key)
             if (
-                previous_state == strip_power_state.get(msg.topic)
-                and previous_brightness == light_brightness.get(msg.topic)
+                previous_state == strip_power_state.get(light_key)
+                and previous_brightness == light_brightness.get(light_key)
             ):
                 return
 
-            if auto_command_pending.get(msg.topic, False):
-                light_change_sources[msg.topic] = "auto"
-                auto_command_pending[msg.topic] = False
+            if auto_command_pending.get(light_key, False):
+                light_change_sources[light_key] = "auto"
+                auto_command_pending[light_key] = False
             else:
-                light_change_sources[msg.topic] = "manual"
+                light_change_sources[light_key] = "manual"
 
             if light_is_on is False:
-                algorithm_dimmed[msg.topic] = False
-            if previous_state != strip_power_state.get(msg.topic):
+                algorithm_dimmed[light_key] = False
+            if previous_state != strip_power_state.get(light_key):
                 state_label = "ON" if light_is_on else "OFF"
-                logging.info("Light state: %s -> %s", msg.topic, state_label)
-            if previous_brightness != light_brightness.get(msg.topic):
+                logging.info("Light state: %s -> %s", light_key, state_label)
+            if previous_brightness != light_brightness.get(light_key):
                 logging.info(
                     "Light brightness: %s -> %s",
-                    msg.topic,
-                    light_brightness[msg.topic],
+                    light_key,
+                    light_brightness[light_key],
                 )
 
             if light_is_on and _presence_is_empty_for_automation():
-                change_source = light_change_sources.get(msg.topic)
+                change_source = light_change_sources.get(light_key)
                 if change_source == "auto":
                     logging.info(
                         "Light on after automated change; ignoring idle restart for %s",
-                        msg.topic,
+                        light_key,
                     )
                 else:
                     reason = "light turned on while room is empty"
@@ -452,6 +546,11 @@ def on_connect(client, userdata, flags, rc, properties=None):
         for topic in LIGHT_STATE_TOPICS:
             client.subscribe(topic)
             logging.info("Subscribed to %s", topic)
+        for topic in TASMOTA_STRIP_STATE_TOPICS:
+            client.subscribe(topic)
+            logging.info("Subscribed to %s", topic)
+        client.publish(TASMOTA_STRIP_STATE_REQUEST_TOPIC, "")
+        logging.info("Requested state from %s", TASMOTA_STRIP_STATE_REQUEST_TOPIC)
         for topic in sorted(MANUAL_POWER_TRIGGER_STATE_TOPICS):
             client.subscribe(topic)
             logging.info("Subscribed to %s", topic)
