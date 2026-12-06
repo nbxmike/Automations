@@ -1,0 +1,17 @@
+[Unit]
+Description=Outdoor spectre MQTT group command router for pi
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/automations
+ExecStart=/usr/bin/python3 /home/pi/automations/Routers/outdoor_spectre_router.py
+Restart=on-failure
+RestartSec=5s
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/home/pi/automations
+
+[Install]
+WantedBy=multi-user.target

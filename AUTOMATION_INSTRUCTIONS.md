@@ -55,6 +55,9 @@ OMADA_PASSWORD = "your_omada_password"
 | `Actions/kitchen_dimming.py` | `Actions/kitchen_dimming.service` | Dims kitchen lights after 10 minutes of vacancy. If the service dimmed lights, it restores them to about 80% after 3 continuous minutes of occupancy between sunset and sunrise, unless Alexa manually intervenes. |
 | `kitchen_spectre_router.py` | `kitchen_spectre_router.service` | Listens for `kitchenGhostly` virtual-device set commands and forwards equivalent power/brightness/color-temp commands to the physical kitchen strips and dimmer topics used by `kitchen_dimming.py`. |
 | `backyard_spectre_router.py` | `backyard_spectre_router.service` | Listens for `backyardGhost` virtual-device set commands and forwards ON/brightness/color-temp commands to the Wyze outdoor plug, GardenLights, gardenPath, and BackDoor. OFF only applies to `wyzeParkingTree/POWER1`. |
+| `Routers/frontyard_spectre_router.py` | `Routers/frontyard_spectre_router.service` | Listens for `frontyardGhostly` virtual-device commands and switches both outlets (`POWER1` and `POWER2`) of the `wyzeFrontYard` Tasmota Wyze Plug Outdoor. ON and OFF control both outlets; brightness and color-temp commands are treated as ON because the plug cannot dim. |
+| `Routers/bugZapper_spectre_router.py` | `Routers/bugZapper_spectre_router.service` | Listens for `bugZapperGhostly` virtual-device ON/OFF commands and switches outlet 2 (`cmnd/wyzeParkingTree/POWER2`) of the Wyze plug. Outlet 1 is not affected. |
+| `Routers/outdoor_spectre_router.py` | `Routers/outdoor_spectre_router.service` | Forwards `outdoorGhostly` commands to `backyardGhostly` and `frontyardGhostly`, without controlling hardware directly or changing yard behavior. |
 | `basement_spectre_router.py` | `basement_spectre_router.service` | Listens for `basementGhostly` virtual-device commands and forwards state, brightness, and color temperature to the `Basement_Oil_Tank_Light` Zigbee2MQTT light. |
 | `Actions/yard_sunset_automation.py` | `Actions/yard_sunset_automation.service` | Turns on both outlets of the Tasmota Wyze Plug Outdoor, GardenLights, and gardenPath at sunset. BackDoor uses 50% brightness at or below 60 F, otherwise 25%. |
 | `Actions/yard_midnight_automation.py` | `Actions/yard_midnight_automation.service` | Turns off outlet 1 of the Wyze plug and turns off the BackDoor Zigbee light at midnight, unless the late-arrival override is ON. An override older than 6 hours is treated as stale and ignored. |
@@ -101,9 +104,45 @@ The current virtual devices are split into dedicated scripts:
 - `backyardGhost`: Alexa-visible backyard dimmable light with matching manual-trigger markers.
 - `basementGhost`: Alexa-visible basement dimmable light with the same topic/discovery and manual-trigger behavior pattern as `backyardGhost`.
 - `livingRoomGhost`: Alexa-visible living-room dimmable light with the same topic/discovery and manual-trigger behavior pattern as `backyardGhost`.
-- `outdoorGhost`: Alexa-visible outdoor dimmable light with the same topic/discovery and manual-trigger behavior pattern as `backyardGhost`.
+- `outdoorGhostly`: Alexa-visible outdoor group light. Its router forwards commands to `backyardGhostly` and `frontyardGhostly`.
+- `frontyardGhostly` (`Spectres/frontyardSpectre.py`, `Spectres/frontyardSpectre.service`): Alexa-visible front-yard dimmable light with the same POWER, brightness, colorTemp, discovery, and manual-trigger topics as `kitchenGhostly`. `frontyard_spectre_router.py` forwards its power commands to `wyzeFrontYard`; brightness and color temperature are published so they are available if a dimmable device is added later.
+- `bugZapperGhostly` (`Spectres/bugZapperSpectre.py`, `Spectres/bugZapperSpectre.service`): Alexa-visible on/off device with the same topic/discovery pattern as `arrivalOverride` (no brightness or color temperature). Commands: `cmnd/bugZapperGhostly/POWER`, `cmnd/bugZapperGhostly/SET`, or `lights/bugZapperGhostly/set` with `{"state": "ON"}`; state: `stat/bugZapperGhostly/POWER`. `bugZapper_spectre_router.py` forwards it to `wyzeParkingTree/POWER2`.
 
 Example Alexa routine behavior:
+
+The outdoor router forwards `lights/outdoorGhostly/set` JSON commands and
+`cmnd/outdoorGhostly/POWER`, `SET`, `brightness`, `brightnessWithOnOff`,
+`colorTemp`, and `colorTempWithOnOff` to the matching command topics for both
+yards. Each payload is forwarded unchanged and non-retained, once per yard.
+The yard routers perform any brightness/color-temperature conversions.
+State and manual-trigger topics are not forwarded, preventing feedback loops.
+Forwarded commands update the yard virtual devices and their manual-trigger
+flags just like direct Alexa commands.
+
+Outdoor OFF retains the existing backyard behavior: only
+`wyzeParkingTree/POWER1` turns off; POWER2, GardenLights, gardenPath, and BackDoor
+are left unchanged. Both `wyzeFrontYard` outlets turn off. Outdoor virtual state
+is not aggregated from physical or yard state.
+
+Install the outdoor router with `sudo ./install_services.sh outdoor_spectre_router`
+(also discovered by `--all`). The existing `outdoorSpecter`, `BackyardSpecter`,
+`frontyardSpectre`, `backyard_spectre_router`, and `frontyard_spectre_router`
+services should be running for virtual state updates and physical control.
+No installer/reinstaller changes are needed because they discover services
+in `Routers/` automatically.
+
+Install the bug-zapper virtual device and router on the Pi with:
+
+```sh
+sudo ./install_services.sh bugZapperSpectre
+sudo ./install_services.sh bugZapper_spectre_router
+```
+
+Both services are also discovered by `--all`. The bug-zapper router does not
+take exclusive control of `wyzeParkingTree/POWER2`: the existing backyard router
+and sunset automation can still turn it on, and the sunrise automation can
+turn it off. Those behaviors are unchanged. Its virtual state represents the
+last virtual command, not feedback from the physical outlet.
 
 Use `kitchenGhostly` as the Alexa kitchen light. Commands such as turning it on/off or setting its brightness update the virtual dimmer and publish `ON` briefly to `stat/kitchenGhostly/manuallyTriggeredBrightness` or `stat/kitchenGhostly/manuallyTriggeredPower`; the flag then clears automatically. `kitchen_dimming.py` consumes that flag to suppress algorithmic auto-brightening after Alexa intervention.
 
