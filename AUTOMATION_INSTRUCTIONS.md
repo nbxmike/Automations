@@ -2,7 +2,11 @@
 
 **Run `sudo ./install_dependencies.sh` before you install any services.** The services won't start until the Python packages and system tools it installs are present.
 
-These scripts run on a Raspberry Pi as systemd services from `/home/pi/automations`. They talk to the MQTT broker (Zigbee2MQTT and Tasmota) to automate the kitchen lights, the Wyze outdoor plug (`wyze_parking_tree`), and the late-arrival override.
+These scripts run on a Raspberry Pi as systemd services from `/home/pi/automations`. They talk to the MQTT broker (Zigbee2MQTT and Tasmota) to automate kitchen and yard lights, the Wyze plugs (`wyzeParkingTree` and `wyzeFrontYard`), and the late-arrival override.
+
+Copy the whole repository, preserving [Actions/](Actions/), [Spectres/](Spectres/),
+[Routers/](Routers/), and [Tools/](Tools/). Script and service names are
+case-sensitive on the Pi; MQTT topic names are also case-sensitive.
 
 ## Quick start
 
@@ -10,16 +14,17 @@ Run these on the Pi:
 
 ```sh
 # 1. Copy the repository to /home/pi/automations, preserving its subdirectories,
-#    then fix line endings and permissions.
+#    then fix the root shell scripts' line endings and permissions.
 #    (needed when the files were edited on Windows). No sudo needed; you own these files.
 cd /home/pi/automations
-sed -i 's/\r$//' /home/pi/automations/*.service /home/pi/automations/*.py /home/pi/automations/*.sh /home/pi/automations/Actions/*.service /home/pi/automations/Actions/*.py
-chmod +x *.sh Actions/*.py
+sed -i 's/\r$//' *.sh
+chmod +x *.sh
 
 # 2. Install dependencies. REQUIRED FIRST. Needs sudo.
 sudo ./install_dependencies.sh
 
-# 3. Optional: check the syntax of every script. No sudo needed.
+# 3. Normalize files in all supported folders and check the listed scripts.
+#    No sudo needed. The installer also runs this check.
 ./check_python_syntax.sh
 
 # 4. Install, enable and start the services. Needs sudo.
@@ -50,21 +55,63 @@ OMADA_PASSWORD = "your_omada_password"
 
 | Python script | Service file | What it does |
 |---|---|---|
-| `kitchen_morning.py` | `kitchen_morning.service` | When kitchen presence is detected between 05:00 and sunrise, and all lights are off, turns on the kitchen LED strips and the Girier dimmer. |
-| `Actions/kitchen_early_morning_on.py` | `Actions/kitchen_early_morning_on.service` | When presence is detected between 05:00 and sunrise, turns on the kitchen LED strips (warm white), outlet 1 of the Wyze plug, GardenLights, gardenPath, and the BackDoor Zigbee light at 20% brightness. |
-| `Actions/kitchen_dimming.py` | `Actions/kitchen_dimming.service` | Dims kitchen lights after 10 minutes of vacancy. If the service dimmed lights, it restores them to about 80% after 3 continuous minutes of occupancy between sunset and sunrise, unless Alexa manually intervenes. |
-| `kitchen_spectre_router.py` | `kitchen_spectre_router.service` | Listens for `kitchenGhostly` virtual-device set commands and forwards equivalent power/brightness/color-temp commands to the physical kitchen strips and dimmer topics used by `kitchen_dimming.py`. |
-| `backyard_spectre_router.py` | `backyard_spectre_router.service` | Listens for `backyardGhost` virtual-device set commands and forwards ON/brightness/color-temp commands to the Wyze outdoor plug, GardenLights, gardenPath, and BackDoor. OFF only applies to `wyzeParkingTree/POWER1`. |
+| `Actions/kitchen_early_morning_on.py` | `Actions/kitchen_early_morning_on.service` | Kitchen presence or FoyerStairMotion between 05:00 and sunrise turns on off/unknown kitchen strips and the Girier dimmer, outlet 1 of the backyard plug, GardenLights, gardenPath, and BackDoor. Kitchen strips use brightness 127 and 500 mireds; BackDoor uses brightness 50. Already-on devices are left unchanged. |
+| `Actions/kitchen_dimming.py` | `Actions/kitchen_dimming.service` | After 5 minutes of vacancy, dims eligible kitchen lights to brightness 38 (about 15%) and strips to 500 mireds. After 90 seconds of continuous occupancy, raises eligible lights below brightness 204 (about 80%), unless manual brightness intervention suppresses recovery. No daylight restriction applies. |
+| `Actions/default_color_temp.py` | `Actions/default_color_temp.service` | Waits 5 seconds after manual kitchen ON, then applies brightness 200 and daylight/nighttime color temperature 300/500 mireds if those values were not manually supplied. Cancels if the virtual light turns off. |
+| `Routers/kitchen_spectre_router.py` | `Routers/kitchen_spectre_router.service` | Routes `kitchenGhostly` commands to the Fridge and Sink Zigbee strips, KitchenCombinedStrip Tasmota strip, and Girier dimmer. Scales virtual color temperature 153-454 to 153-500 for all strips. |
+| `Routers/backyard_spectre_router.py` | `Routers/backyard_spectre_router.service` | Routes `backyardGhostly` ON/brightness/color-temp commands to both backyard plug outlets, GardenLights, gardenPath, and BackDoor. OFF only applies to `wyzeParkingTree/POWER1`; all other devices remain unchanged. |
 | `Routers/frontyard_spectre_router.py` | `Routers/frontyard_spectre_router.service` | Listens for `frontyardGhostly` virtual-device commands and switches both outlets (`POWER1` and `POWER2`) of the `wyzeFrontYard` Tasmota Wyze Plug Outdoor. ON and OFF control both outlets; brightness and color-temp commands are treated as ON because the plug cannot dim. |
 | `Routers/bugZapper_spectre_router.py` | `Routers/bugZapper_spectre_router.service` | Listens for `bugZapperGhostly` virtual-device ON/OFF commands and switches outlet 2 (`cmnd/wyzeParkingTree/POWER2`) of the Wyze plug. Outlet 1 is not affected. |
 | `Routers/outdoor_spectre_router.py` | `Routers/outdoor_spectre_router.service` | Forwards `outdoorGhostly` commands to `backyardGhostly` and `frontyardGhostly`, without controlling hardware directly or changing yard behavior. |
-| `basement_spectre_router.py` | `basement_spectre_router.service` | Listens for `basementGhostly` virtual-device commands and forwards state, brightness, and color temperature to the `Basement_Oil_Tank_Light` Zigbee2MQTT light. |
+| `Routers/basement_spectre_router.py` | `Routers/basement_spectre_router.service` | Listens for `basementGhostly` virtual-device commands and forwards state, brightness, and color temperature to the `Basement_Oil_Tank_Light` Zigbee2MQTT light. |
 | `Actions/yard_sunset_automation.py` | `Actions/yard_sunset_automation.service` | Turns on both outlets of the Tasmota Wyze Plug Outdoor, GardenLights, and gardenPath at sunset. BackDoor uses 50% brightness at or below 60 F, otherwise 25%. |
 | `Actions/yard_midnight_automation.py` | `Actions/yard_midnight_automation.service` | Turns off outlet 1 of the Wyze plug and turns off the BackDoor Zigbee light at midnight, unless the late-arrival override is ON. An override older than 6 hours is treated as stale and ignored. |
 | `Actions/yard_sunrise_automation.py` | `Actions/yard_sunrise_automation.service` | Turns off both outlets of the Wyze plug at sunrise and turns off GardenLights, gardenPath, and the BackDoor Zigbee light. |
 | `Actions/yard_presence_night_off.py` | `Actions/yard_presence_night_off.service` | Between 21:00 and sunrise, when `phonePresence/everyone` has stayed true for 10 minutes and the arrival override is OFF, turns off outside lights. If Wyze/BackDoor turns back ON, the timer restarts. |
 | `Actions/presence_check_v2.py` | `Actions/presence_check_v2.service` | Polls the Omada OpenAPI client list and publishes retained boolean MQTT topics under `phonePresence/` for each tracked person plus `phonePresence/everyone` (logical AND). |
-| `Actions/omada_presence_automation.py` | `Actions/omada_presence_automation.service` | Checks the Omada controller client list and, when every expected phone is home, turns off the yard outlet 1 using the same MQTT command as the midnight automation. |
+| `Actions/omada_presence_automation.py` | `Actions/omada_presence_automation.service` | Legacy automation, excluded from scripted install/reinstall and syntax-check registration. Checks the Omada controller client list and turns off backyard outlet 1 when every expected phone is home. |
+
+### Kitchen MQTT topics and scaling
+
+All four kitchen scripts keep the existing Fridge and Sink strips and also
+control `KitchenCombinedStrip`; the new strip does not replace either old one.
+
+| Device | Command topic | State topics used by kitchen automations |
+|---|---|---|
+| Fridge strip | `zigbee2mqtt/Fridge LED Strip/set` | `zigbee2mqtt/Fridge LED Strip` |
+| Sink strip | `zigbee2mqtt/Sink LED Strip/set` | `zigbee2mqtt/Sink LED Strip` |
+| Girier dimmer | `girier01/11/set` | `girier01/11/get` |
+| Combined CCT strip | `cmnd/KitchenCombinedStrip/Backlog0` | `stat/KitchenCombinedStrip/RESULT`, `tele/KitchenCombinedStrip/STATE` |
+
+The dimming and early-morning scripts request the combined strip's state with
+an empty payload on `cmnd/KitchenCombinedStrip/STATE`. They parse `POWER` or
+`POWER1`; dimming also reads `Dimmer` and converts it to the internal 0-254 scale.
+The early-morning script also queries the Zigbee strips on their `/get` topics.
+
+Brightness uses the 0-254 scale for Zigbee/Girier and converts to Tasmota's
+0-100 `Dimmer` scale. Nonzero values convert to at least 1:
+
+| Internal brightness | Tasmota Dimmer |
+|---|---|
+| 38 (vacancy dim) | 15 |
+| 127 (early morning) | 50 |
+| 200 (manual-ON default) | 79 |
+| 204 (occupancy recovery) | 80 |
+
+The kitchen router stretches the virtual device's 153-454 mired range onto
+153-500 for all strips: 153 stays 153, 300 becomes 322, and 454 becomes 500.
+The backyard router uses the same scaling for GardenLights and BackDoor.
+Fixed values in Actions scripts are already physical mired values and are not
+stretched. Tasmota `CT` is limited to 153-500.
+
+Kitchen dimming and default application use Zigbee `transition: 3` and
+one-shot Tasmota `Fade2 1; Speed2 6` prefixes for an approximate 3-second fade.
+The kitchen router uses transition 0 and `Fade2 0`; early morning does not
+override fade settings. One-shot commands leave saved Tasmota fade settings
+unchanged and require firmware supporting `Fade2`, `Speed2`, and `Backlog0`.
+Tasmota `Dimmer`/`CT` commands normally turn the light on; unlike an explicit
+power command, that behavior depends on device configuration (including
+`SetOption20`).
 
 ### Sunset BackDoor Temperature Rule
 
@@ -95,20 +142,71 @@ Android can use a randomized MAC address for each Wi-Fi network. To use the phon
 
 Menu names vary between Android versions and manufacturers. This setting is per Wi-Fi network; changing it for `Hornburg` does not disable randomized MAC addresses on other networks. Using the device MAC makes it consistently identifiable on this network, but also exposes that hardware address to the network.
 
-### Virtual devices in active use
+### Virtual devices and services
 
-The current virtual devices are split into dedicated scripts:
+The repository defines the following virtual devices. This inventory does not
+imply every service has been deployed or enabled on the Pi.
 
-- `arrivalOverride`: override switch used by `yard_midnight_automation.py` and `yard_presence_night_off.py`.
-- `kitchenGhostly`: Alexa-visible kitchen dimmable light with manual-trigger markers for kitchen automations.
-- `backyardGhost`: Alexa-visible backyard dimmable light with matching manual-trigger markers.
-- `basementGhost`: Alexa-visible basement dimmable light with the same topic/discovery and manual-trigger behavior pattern as `backyardGhost`.
-- `livingRoomGhost`: Alexa-visible living-room dimmable light with the same topic/discovery and manual-trigger behavior pattern as `backyardGhost`.
-- `outdoorGhostly`: Alexa-visible outdoor group light. Its router forwards commands to `backyardGhostly` and `frontyardGhostly`.
-- `frontyardGhostly` (`Spectres/frontyardSpectre.py`, `Spectres/frontyardSpectre.service`): Alexa-visible front-yard dimmable light with the same POWER, brightness, colorTemp, discovery, and manual-trigger topics as `kitchenGhostly`. `frontyard_spectre_router.py` forwards its power commands to `wyzeFrontYard`; brightness and color temperature are published so they are available if a dimmable device is added later.
-- `bugZapperGhostly` (`Spectres/bugZapperSpectre.py`, `Spectres/bugZapperSpectre.service`): Alexa-visible on/off device with the same topic/discovery pattern as `arrivalOverride` (no brightness or color temperature). Commands: `cmnd/bugZapperGhostly/POWER`, `cmnd/bugZapperGhostly/SET`, or `lights/bugZapperGhostly/set` with `{"state": "ON"}`; state: `stat/bugZapperGhostly/POWER`. `bugZapper_spectre_router.py` forwards it to `wyzeParkingTree/POWER2`.
+| Virtual name | Script | Service name | Control |
+|---|---|---|---|
+| `arrivalOverride` | [Spectres/arrivalOverride.py](Spectres/arrivalOverride.py) | `arrivalOverride` | On/off override consumed by yard midnight and presence automations. |
+| `kitchenGhostly` | [Spectres/kitchenSpecter.py](Spectres/kitchenSpecter.py) | `kitchenSpecter` | Kitchen router; brightness and color temperature. |
+| `backyardGhostly` | [Spectres/BackyardSpecter.py](Spectres/BackyardSpecter.py) | `BackyardSpecter` | Backyard router; brightness and color temperature. |
+| `frontyardGhostly` | [Spectres/frontyardSpectre.py](Spectres/frontyardSpectre.py) | `frontyardSpectre` | Front-yard router. Exports brightness/color temperature for future dimmable hardware; the current plug only switches. |
+| `bugZapperGhostly` | [Spectres/bugZapperSpectre.py](Spectres/bugZapperSpectre.py) | `bugZapperSpectre` | Bug-zapper router; on/off only, following the existing arrivalOverride bridge pattern. |
+| `outdoorGhostly` | [Spectres/outdoorSpecter.py](Spectres/outdoorSpecter.py) | `outdoorSpecter` | Outdoor router forwards to both yard virtual devices. |
+| `basementGhostly` | [Spectres/basementSpectre.py](Spectres/basementSpectre.py) | `basementSpectre` | Basement router; brightness and color temperature. |
+| `backGardenGhostly` | [Spectres/backGardenSpectre.py](Spectres/backGardenSpectre.py) | `backGardenSpectre` | Virtual state only; no dedicated router. |
+| `diningRoomGhostly` | [Spectres/diningRoomSpectre.py](Spectres/diningRoomSpectre.py) | `diningRoomSpectre` | Virtual state only; no dedicated router. |
+| `livingRoomGhostly` | [Spectres/livingRoomSpectre.py](Spectres/livingRoomSpectre.py) | `livingRoomSpectre` | Virtual state only; no dedicated router. |
+| `masterBedroomGhostly` | [Spectres/masterBedroomSpecter.py](Spectres/masterBedroomSpecter.py) | `masterBedroomSpecter` | Virtual state only; no dedicated router. |
 
-Example Alexa routine behavior:
+Each virtual service has a matching `.service` file beside its Python script.
+Virtual devices publish Home Assistant discovery for bridge integration.
+Adding/enabling a service does not establish that Alexa/diyHue has discovered it.
+
+### Virtual MQTT topic contract
+
+Replace `<name>` with the exact virtual name from the table above.
+
+| Purpose | Topic | Payload |
+|---|---|---|
+| Power command | `cmnd/<name>/POWER`, `cmnd/<name>/SET` | `ON` / `OFF` (boolean-like text also accepted). |
+| JSON command | `lights/<name>/set` | `{"state":"ON"}`; dimmable devices also accept `brightness`, `color_temp`, or nested `color.temp`. |
+| Power state | `stat/<name>/POWER` | Retained `ON` / `OFF`. |
+| JSON state | `lights/<name>/state` | Retained JSON. |
+| Discovery | `homeassistant/light/<name>/light/config` | Retained discovery JSON. |
+| Brightness command (dimmable only) | `cmnd/<name>/brightness`, `cmnd/<name>/brightnessWithOnOff` | Numeric 1-254; clamped to this range. |
+| Color-temperature command (dimmable only) | `cmnd/<name>/colorTemp`, `cmnd/<name>/colorTempWithOnOff` | Numeric 153-454 mireds; clamped to this range. |
+| Brightness state (dimmable only) | `stat/<name>/brightness` | Retained numeric text. |
+| Color-temperature state (dimmable only) | `stat/<name>/colorTemp` | Retained numeric text. |
+| Manual markers (dimmable only) | `stat/<name>/manuallyTriggeredPower`, `stat/<name>/manuallyTriggeredBrightness`, `stat/<name>/manuallyTriggeredColorTemp` | Retained `ON` for 5 seconds, then `OFF`. |
+
+`WithOnOff` commands set the virtual light ON as well as updating its level.
+`arrivalOverride` and `bugZapperGhostly` are on/off only: they do not publish
+brightness, color-temperature, or manual-marker topics, and also publish
+retained JSON on `stat/<name>/STATE`. Virtual services initialize their power
+state to OFF on connection; these states are not physical-device acknowledgments.
+Do not retain command publications, to avoid replaying old actions on reconnect.
+
+For example, front-yard commands are
+`cmnd/frontyardGhostly/POWER`, `cmnd/frontyardGhostly/SET`,
+`cmnd/frontyardGhostly/brightness`,
+`cmnd/frontyardGhostly/brightnessWithOnOff`,
+`cmnd/frontyardGhostly/colorTemp`,
+`cmnd/frontyardGhostly/colorTempWithOnOff`, and
+`lights/frontyardGhostly/set`. Its retained state topics are
+`stat/frontyardGhostly/POWER`, `stat/frontyardGhostly/brightness`,
+`stat/frontyardGhostly/colorTemp`, and `lights/frontyardGhostly/state`.
+
+### Yard routing and installation
+
+| Router service | Virtual input | Physical commands |
+|---|---|---|
+| `backyard_spectre_router` | `backyardGhostly` | ON/level commands switch `cmnd/wyzeParkingTree/POWER1` and `POWER2` ON and send ON to `zigbee2mqtt/GardenLights/set`, `zigbee2mqtt/gardenPath/set`, and `zigbee2mqtt/BackDoor/set`. Brightness/color temperature apply to GardenLights and BackDoor only. OFF switches only `cmnd/wyzeParkingTree/POWER1` OFF. |
+| `frontyard_spectre_router` | `frontyardGhostly` | ON/OFF switch both `cmnd/wyzeFrontYard/POWER1` and `cmnd/wyzeFrontYard/POWER2`. Brightness/color-temperature commands mean ON; an explicit JSON state takes precedence. |
+| `bugZapper_spectre_router` | `bugZapperGhostly` | ON/OFF switch only `cmnd/wyzeParkingTree/POWER2`. |
+| `outdoor_spectre_router` | `outdoorGhostly` | No physical topics; forwards to matching `backyardGhostly` and `frontyardGhostly` command topics. |
 
 The outdoor router forwards `lights/outdoorGhostly/set` JSON commands and
 `cmnd/outdoorGhostly/POWER`, `SET`, `brightness`, `brightnessWithOnOff`,
@@ -138,13 +236,27 @@ sudo ./install_services.sh bugZapperSpectre
 sudo ./install_services.sh bugZapper_spectre_router
 ```
 
-Both services are also discovered by `--all`. The bug-zapper router does not
+Install the front-yard virtual device and router with:
+
+```sh
+sudo ./install_services.sh frontyardSpectre
+sudo ./install_services.sh frontyard_spectre_router
+```
+
+All these services are also discovered by `--all`. The bug-zapper router does not
 take exclusive control of `wyzeParkingTree/POWER2`: the existing backyard router
 and sunset automation can still turn it on, and the sunrise automation can
 turn it off. Those behaviors are unchanged. Its virtual state represents the
 last virtual command, not feedback from the physical outlet.
 
-Use `kitchenGhostly` as the Alexa kitchen light. Commands such as turning it on/off or setting its brightness update the virtual dimmer and publish `ON` briefly to `stat/kitchenGhostly/manuallyTriggeredBrightness` or `stat/kitchenGhostly/manuallyTriggeredPower`; the flag then clears automatically. `kitchen_dimming.py` consumes that flag to suppress algorithmic auto-brightening after Alexa intervention.
+### Kitchen Alexa manual intervention
+
+Use `kitchenGhostly` as the Alexa kitchen light. Its brightness commands publish
+`ON` briefly to `stat/kitchenGhostly/manuallyTriggeredBrightness`.
+`Actions/kitchen_dimming.py` uses this marker to suppress auto-brightening until
+vacancy clears the manual cycle. `Actions/default_color_temp.py` uses the power,
+brightness, and color-temperature markers to decide which manual-ON defaults
+to apply.
 
 MQTT topics for `kitchenGhostly`:
 
@@ -166,8 +278,6 @@ Installs everything the automations need. It uses APT packages (`python3`, `pyth
 ### `install_services.sh` (sudo required)
 
 ```sh
-sed -i 's/\r$//' /home/pi/automations/*.service /home/pi/automations/*.py /home/pi/automations/*.sh /home/pi/automations/Actions/*.service /home/pi/automations/Actions/*.py
-
 sudo ./install_services.sh --all                  # every installable service, including Tools/
 sudo ./install_services.sh presence_check_v2      # one service (".service" suffix optional)
 sudo ./install_services.sh                        # list available services
@@ -178,6 +288,12 @@ Checks every selected service before changing anything. It stops with instructio
 - A script is outside `/home/pi/automations` or its supported subdirectories.
 - A file has Windows line endings, or a script has a syntax error.
 
+The installer normalizes line endings across the root and `Actions/`, `Spectres/`,
+`Routers/`, and `Tools/`, then runs the syntax checker before service validation.
+Use the quick-start bootstrap if the shell scripts themselves have CRLF endings.
+Services in these folders are discovered automatically; `--all` excludes
+`omada_presence_automation`.
+
 When the checks pass, it copies the unit files to `/etc/systemd/system`, reloads systemd, then enables and starts each service. It also confirms each one is still running. If a service fails to start, it prints the `journalctl` command to use.
 
 ### `reinstall_services.sh` (sudo required)
@@ -185,8 +301,6 @@ When the checks pass, it copies the unit files to `/etc/systemd/system`, reloads
 Use this after editing Python scripts or service files in `/home/pi/automations`. It accepts the same service name or `--all` options, then runs the installer to validate the scripts, install updated unit files, and restart the selected services.
 
 ```sh
-sed -i 's/\r$//' /home/pi/automations/*.service /home/pi/automations/*.py /home/pi/automations/*.sh /home/pi/automations/Actions/*.service /home/pi/automations/Actions/*.py
-
 sudo ./reinstall_services.sh presence_check_v2
 sudo ./reinstall_services.sh --all
 ```
@@ -199,9 +313,20 @@ sudo ./reinstall_services.sh --all
 
 Normalizes line endings and byte-compiles the listed automation scripts, including the MQTT activity logger in `Tools/`, reporting missing files or syntax errors. It needs write access to the files it normalizes.
 
-### `fix_services.txt`
+Unlike service discovery, the `python_files` list is explicit. When adding a
+script, register it in `check_python_syntax.sh`. The current list includes all
+virtual devices and routers, including front yard, bug zapper, and outdoors.
 
-Step-by-step instructions for removing the old hyphenated or templated (`@`) services and reinstalling under the current underscore names. Follow it once if you installed services with an older version of these scripts.
+### `remove_stale_services.sh` (sudo required)
+
+```sh
+sudo ./remove_stale_services.sh
+```
+
+Disables and removes legacy `wyze_parking_tree_sunset`,
+`wyze_parking_tree_sunrise_off`, `wyze_parking_tree_midnight_off`,
+`night_holdoff_matter`, and `kitchen_morning` systemd units, then reloads systemd.
+It does not delete Python scripts or remove `omada_presence_automation`.
 
 ## Uninstall retired services from the Pi
 
@@ -220,16 +345,19 @@ sudo systemctl daemon-reload
 sudo systemctl reset-failed
 
 rm -f /home/pi/automations/night_holdoff_matter.py \
-            /home/pi/automations/night_holdoff_matter.service \
-            /home/pi/automations/omada_presence_automation.py \
-            /home/pi/automations/omada_presence_automation.service
+      /home/pi/automations/night_holdoff_matter.service \
+      /home/pi/automations/omada_presence_automation.py \
+      /home/pi/automations/omada_presence_automation.service \
+      /home/pi/automations/Actions/omada_presence_automation.py \
+      /home/pi/automations/Actions/omada_presence_automation.service
 ```
 
 Verify they are gone:
 
 ```sh
 systemctl list-unit-files --type=service | grep -E 'night_holdoff_matter|omada_presence_automation' || true
-ls -1 /home/pi/automations | grep -E 'night_holdoff_matter|omada_presence_automation' || true
+find /home/pi/automations -maxdepth 2 -type f \
+    \( -name 'night_holdoff_matter.*' -o -name 'omada_presence_automation.*' \)
 ```
 
 ## Removing stale renamed services from the Pi
@@ -280,5 +408,12 @@ This installs the renamed units such as `yard_sunset_automation.service`, `yard_
 
 ## Configuration notes
 
-- MQTT broker settings and latitude/longitude are set at the top of each Python script.
-- Each service file runs as `User=pi` from `/home/pi/automations`. If you use a different user or folder, edit `User=`, `WorkingDirectory=` and `ExecStart=` in every `.service` file, and `AUTOMATIONS_DIR` in `install_services.sh` and `SCRIPT_DIR` in `check_python_syntax.sh`.
+- MQTT credentials come from the git-ignored root `automation_credentials.py`.
+  Device topics, schedules, and latitude/longitude are configured in the relevant scripts.
+- Services use `User=pi` and paths under `/home/pi/automations`; virtual devices
+  use `/home/pi/automations/Spectres` as their working directory. Routers use the
+  repository root and set `PYTHONPATH=/home/pi/automations`.
+- If changing user or deployment directory, update `User=`, `WorkingDirectory=`,
+  `ExecStart=`, and any `PYTHONPATH` entries in service files, `AUTOMATIONS_DIR`
+  in `install_services.sh`, `SCRIPT_DIR` in `check_python_syntax.sh`, and the
+  hard-coded normalization paths in `reinstall_services.sh`.
