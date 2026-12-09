@@ -138,6 +138,7 @@ def _publish_to_physical_devices(
         light_payload = {"state": "ON"}
         if brightness is not None:
             light_payload["brightness"] = brightness
+        # GardenLights and BackDoor do not support color temperature; color_temp is unneeded and ignored by these devices.
         if color_temp is not None:
             light_payload["color_temp"] = color_temp
 
