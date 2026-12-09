@@ -107,6 +107,15 @@ def _set_state(client, new_state):
     _publish_state(client)
 
 
+def _set_power(client, new_state):
+    # Signal the power trigger only on a real off<->on transition.
+    global device_state
+    changed = bool(new_state) != device_state
+    _set_state(client, new_state)
+    if changed:
+        _signal_manual_trigger(client, POWER_MANUAL_TOPIC)
+
+
 def _clear_manual_trigger(client, topic):
     timer = manual_trigger_timers.pop(topic, None)
     if timer is not None:
@@ -157,7 +166,7 @@ def _handle_color_temp_command(client, payload):
 
 
 def _handle_json_command(client, payload):
-    global device_state, device_brightness, device_color_temp
+    global device_brightness, device_color_temp
     try:
         data = json.loads(payload)
     except json.JSONDecodeError:
@@ -169,14 +178,13 @@ def _handle_json_command(client, payload):
         return
 
     state_updated = False
+    pending_state = None
 
     if "state" in data:
-        state_value = _normalize_bool(data["state"])
-        if state_value is None:
+        pending_state = _normalize_bool(data["state"])
+        if pending_state is None:
             logging.warning("Ignored invalid %s state in JSON command: %r", DEVICE_NAME, data["state"])
             return
-        device_state = state_value
-        _signal_manual_trigger(client, POWER_MANUAL_TOPIC)
         state_updated = True
 
     if "brightness" in data:
@@ -207,11 +215,13 @@ def _handle_json_command(client, payload):
         logging.warning("Ignored %s JSON command with no supported fields: %r", DEVICE_NAME, payload)
         return
 
-    _publish_state(client)
+    if pending_state is not None:
+        _set_power(client, pending_state)
+    else:
+        _publish_state(client)
 
 
 def on_message(client, userdata, msg):
-    global device_state
     try:
         payload = msg.payload.decode(errors="replace").strip()
         if msg.topic in {POWER_TOPIC, SET_TOPIC}:
@@ -219,17 +229,16 @@ def on_message(client, userdata, msg):
             if value is None:
                 logging.warning("Ignored unsupported command on %s: %r", msg.topic, payload)
                 return
-            _set_state(client, value)
-            _signal_manual_trigger(client, POWER_MANUAL_TOPIC)
+            _set_power(client, value)
             return
         if msg.topic in {BRIGHTNESS_TOPIC, BRIGHTNESS_WITH_ONOFF_TOPIC}:
             if msg.topic == BRIGHTNESS_WITH_ONOFF_TOPIC:
-                device_state = True
+                _set_power(client, True)
             _handle_brightness_command(client, payload)
             return
         if msg.topic in {COLOR_TEMP_TOPIC, COLOR_TEMP_WITH_ONOFF_TOPIC}:
             if msg.topic == COLOR_TEMP_WITH_ONOFF_TOPIC:
-                device_state = True
+                _set_power(client, True)
             _handle_color_temp_command(client, payload)
             return
         if msg.topic == HA_COMMAND_TOPIC:
