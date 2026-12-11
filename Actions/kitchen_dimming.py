@@ -491,6 +491,15 @@ def on_message(client, userdata, msg, loop):
             if light_is_on is None:
                 light_is_on = strip_power_state.get(light_key)
             if (
+                last_presence_state is True
+                and light_is_on is True
+                and (
+                    previous_state is not True
+                    or _needs_brightness_command(light_key, BRIGHTEN_BRIGHTNESS, brighten=True)
+                )
+            ):
+                _start_presence_timer_if_needed(client, loop)
+            if (
                 previous_state == strip_power_state.get(light_key)
                 and previous_brightness == light_brightness.get(light_key)
             ):

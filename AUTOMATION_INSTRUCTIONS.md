@@ -87,6 +87,12 @@ The dimming and early-morning scripts request the combined strip's state with
 an empty payload on `cmnd/KitchenCombinedStrip/STATE`. They parse `POWER` or
 `POWER1`; dimming also reads `Dimmer` and converts it to the internal 0-254 scale.
 The early-morning script also queries the Zigbee strips on their `/get` topics.
+If occupancy is already known when an ON light first reports its state or
+reports a brightness below the recovery target, the dimming service starts
+the recovery timer if one is not already active, unless manual brightness
+intervention has suppressed recovery. This also handles a strip reboot while
+the room remains occupied. Explicit brightness and color temperature in a
+combined virtual-light ON command suppress their respective post-ON defaults.
 
 Brightness uses the 0-254 scale for Zigbee/Girier and converts to Tasmota's
 0-100 `Dimmer` scale. Nonzero values convert to at least 1:

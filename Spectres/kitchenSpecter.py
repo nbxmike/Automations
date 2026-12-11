@@ -179,6 +179,8 @@ def _handle_json_command(client, payload):
 
     state_updated = False
     pending_state = None
+    brightness_updated = False
+    color_temp_updated = False
 
     if "state" in data:
         pending_state = _normalize_bool(data["state"])
@@ -193,7 +195,7 @@ def _handle_json_command(client, payload):
         except (TypeError, ValueError):
             logging.warning("Ignored invalid %s brightness in JSON command: %r", DEVICE_NAME, data["brightness"])
             return
-        _signal_manual_trigger(client, BRIGHTNESS_MANUAL_TOPIC)
+        brightness_updated = True
         state_updated = True
 
     color_temp_input = None
@@ -208,7 +210,7 @@ def _handle_json_command(client, payload):
         except (TypeError, ValueError):
             logging.warning("Ignored invalid %s color_temp in JSON command: %r", DEVICE_NAME, color_temp_input)
             return
-        _signal_manual_trigger(client, COLOR_TEMP_MANUAL_TOPIC)
+        color_temp_updated = True
         state_updated = True
 
     if not state_updated:
@@ -219,6 +221,11 @@ def _handle_json_command(client, payload):
         _set_power(client, pending_state)
     else:
         _publish_state(client)
+
+    if brightness_updated:
+        _signal_manual_trigger(client, BRIGHTNESS_MANUAL_TOPIC)
+    if color_temp_updated:
+        _signal_manual_trigger(client, COLOR_TEMP_MANUAL_TOPIC)
 
 
 def on_message(client, userdata, msg):
