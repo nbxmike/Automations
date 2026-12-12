@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Emulates a dimmable tunable-white Home Assistant light.
 import json
 import logging
 import signal

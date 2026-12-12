@@ -76,6 +76,7 @@ OMADA_PASSWORD = "your_omada_password"
 | `Routers/backyard_spectre_router.py` | `Routers/backyard_spectre_router.service` | Routes `backyardGhostly` ON/brightness/color-temp commands to both backyard plug outlets, GardenLights, gardenPath, and BackDoor. OFF only applies to `wyzeParkingTree/POWER1`; all other devices remain unchanged. |
 | `Routers/frontyard_spectre_router.py` | `Routers/frontyard_spectre_router.service` | Listens for `frontyardGhostly` virtual-device commands and switches both outlets (`POWER1` and `POWER2`) of the `wyzeFrontYard` Tasmota Wyze Plug Outdoor. ON and OFF control both outlets; brightness and color-temp commands are treated as ON because the plug cannot dim. |
 | `Routers/bugZapper_spectre_router.py` | `Routers/bugZapper_spectre_router.service` | Listens for `bugZapperGhostly` virtual-device ON/OFF commands and switches outlet 2 (`cmnd/wyzeParkingTree/POWER2`) of the Wyze plug. Outlet 1 is not affected. |
+| `Routers/christmasTree_spectre_router.py` | `Routers/christmasTree_spectre_router.service` | Routes `christmasTreeGhostly` ON/OFF commands to the `ikea3_0d1b` Zigbee2MQTT device. |
 | `Routers/outdoor_spectre_router.py` | `Routers/outdoor_spectre_router.service` | Forwards `outdoorGhostly` commands to `backyardGhostly` and `frontyardGhostly`, without controlling hardware directly or changing yard behavior. |
 | `Routers/basement_spectre_router.py` | `Routers/basement_spectre_router.service` | Listens for `basementGhostly` virtual-device commands and forwards state, brightness, and color temperature to the `Basement_Oil_Tank_Light` Zigbee2MQTT light. |
 | `Actions/yard_sunset_automation.py` | `Actions/yard_sunset_automation.service` | Turns on both outlets of the Tasmota Wyze Plug Outdoor, GardenLights, and gardenPath at sunset. BackDoor uses 50% brightness at or below 60 F, otherwise 25%. |
@@ -170,6 +171,7 @@ imply every service has been deployed or enabled on the Pi.
 | Virtual name | Script | Service name | Control |
 |---|---|---|---|
 | `arrivalOverride` | [Spectres/arrivalOverride.py](Spectres/arrivalOverride.py) | `arrivalOverride` | On/off override consumed by yard midnight and presence automations. |
+| `christmasTreeGhostly` | [Spectres/christmasTreeSpectre.py](Spectres/christmasTreeSpectre.py) | `christmasTreeSpectre` | Christmas tree light; on/off only, routed to Zigbee2MQTT device `ikea3_0d1b`. |
 | `kitchenGhostly` | [Spectres/kitchenSpecter.py](Spectres/kitchenSpecter.py) | `kitchenSpecter` | Kitchen router; brightness and color temperature. |
 | `backyardGhostly` | [Spectres/BackyardSpecter.py](Spectres/BackyardSpecter.py) | `BackyardSpecter` | Backyard router; brightness and color temperature. |
 | `frontyardGhostly` | [Spectres/frontyardSpectre.py](Spectres/frontyardSpectre.py) | `frontyardSpectre` | Front-yard router. Exports brightness/color temperature for future dimmable hardware; the current plug only switches. |
@@ -203,7 +205,7 @@ Replace `<name>` with the exact virtual name from the table above.
 | Manual markers (dimmable only) | `stat/<name>/manuallyTriggeredPower`, `stat/<name>/manuallyTriggeredBrightness`, `stat/<name>/manuallyTriggeredColorTemp` | Retained `ON` for 5 seconds, then `OFF`. |
 
 `WithOnOff` commands set the virtual light ON as well as updating its level.
-`arrivalOverride` and `bugZapperGhostly` are on/off only: they do not publish
+`arrivalOverride`, `bugZapperGhostly`, and `christmasTreeGhostly` are on/off only: they do not publish
 brightness, color-temperature, or manual-marker topics, and also publish
 retained JSON on `stat/<name>/STATE`. Virtual services initialize their power
 state to OFF on connection; these states are not physical-device acknowledgments.
@@ -335,7 +337,8 @@ Normalizes line endings and byte-compiles the listed automation scripts, includi
 
 Unlike service discovery, the `python_files` list is explicit. When adding a
 script, register it in `check_python_syntax.sh`. The current list includes all
-virtual devices and routers, including front yard, bug zapper, and outdoors.
+virtual devices and routers, including front yard, bug zapper, Christmas tree,
+and outdoors.
 
 ### `remove_stale_services.sh` (sudo required)
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Emulates a Home Assistant on/off light.
 import json
 import logging
 import signal

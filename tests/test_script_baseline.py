@@ -35,7 +35,7 @@ class ScriptInventoryTests(unittest.TestCase):
 
     def test_every_production_script_imports_and_has_an_entry_point(self):
         scripts = production_scripts()
-        self.assertEqual(len(scripts), 31)
+        self.assertEqual(len(scripts), 33)
         for path in scripts:
             with self.subTest(path=path.relative_to(ROOT)):
                 module = load_script(path)
@@ -247,6 +247,28 @@ class RouterBaselineTests(unittest.TestCase):
             [(topic, payload) for topic, payload, _ in client.messages],
             [("cmnd/wyzeParkingTree/POWER2", "OFF")],
         )
+
+    def test_christmas_tree_routes_on_off_to_zigbee2mqtt(self):
+        module = load_script("Routers/christmasTree_spectre_router.py")
+        for topic, payload, expected_state in (
+            ("lights/christmasTreeGhostly/set", '{"state":"ON"}', "ON"),
+            ("cmnd/christmasTreeGhostly/POWER", "OFF", "OFF"),
+        ):
+            with self.subTest(topic=topic, expected_state=expected_state):
+                client = RecordingClient()
+                module.route_christmas_tree_spectre_command(
+                    client, topic, payload
+                )
+                self.assertEqual(len(client.messages), 1)
+                routed_topic, routed_payload, _ = client.messages[0]
+                self.assertEqual(
+                    routed_topic,
+                    "zigbee2mqtt/ikea3_0d1b/set",
+                )
+                self.assertEqual(
+                    json.loads(routed_payload),
+                    {"state": expected_state},
+                )
 
     def test_frontyard_level_command_turns_both_outlets_on(self):
         module = load_script("Routers/frontyard_spectre_router.py")

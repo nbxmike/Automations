@@ -2,7 +2,7 @@
 
 ## Scope
 
-Reviewed the 26 Python scripts in [Actions/](./Actions/), [Routers/](./Routers/), and [Spectres/](./Spectres/). The separate `Tools/` and `tests/` directories are outside this role-based comparison.
+Reviewed the 28 Python scripts in [Actions/](./Actions/), [Routers/](./Routers/), and [Spectres/). The separate `Tools/` and `tests/` directories are outside this role-based comparison.
 
 ## Shared patterns
 
@@ -29,7 +29,7 @@ All nine Actions now use `async main()` and Paho's `loop_start()`/`loop_stop()` 
 
 ## Routers
 
-All six Routers now use a synchronous `main()` with Paho `loop_forever()`, attach the same MQTT callbacks, and disconnect in `finally`. The basement and kitchen routers were changed from an async sleep loop with `loop_start()` to this direct Paho lifecycle.
+All seven Routers now use a synchronous `main()` with Paho `loop_forever()`, attach the same MQTT callbacks, and disconnect in `finally`. The basement and kitchen routers were changed from an async sleep loop with `loop_start()` to this direct Paho lifecycle.
 
 The virtual-light command interface and hardware mappings remain route-specific:
 
@@ -37,17 +37,18 @@ The physical-device conventions differ by route:
 
 - [backyard_spectre_router.py](./Routers/backyard_spectre_router.py) and [kitchen_spectre_router.py](./Routers/kitchen_spectre_router.py) translate virtual commands to both Zigbee2MQTT and Tasmota-compatible commands.
 - [basement_spectre_router.py](./Routers/basement_spectre_router.py) maps the virtual light to a Zigbee2MQTT light.
+- [christmasTree_spectre_router.py](./Routers/christmasTree_spectre_router.py) maps the on/off virtual light to the Zigbee2MQTT device `ikea3_0d1b`.
 - [frontyard_spectre_router.py](./Routers/frontyard_spectre_router.py) and [bugZapper_spectre_router.py](./Routers/bugZapper_spectre_router.py) map virtual commands to Tasmota outlet power commands.
 - [outdoor_spectre_router.py](./Routers/outdoor_spectre_router.py) is a virtual-topic relay between yard lights rather than a direct Tasmota or Zigbee2MQTT device adapter.
 
 ## Spectres
 
-The Spectres already share a synchronous `main()`/`loop_forever()` lifecycle, MQTT connection callbacks, and a common state/discovery setup. Eight scripts form the same feature-rich template: [backGardenSpectre.py](./Spectres/backGardenSpectre.py), [BackyardSpecter.py](./Spectres/BackyardSpecter.py), [basementSpectre.py](./Spectres/basementSpectre.py), [diningRoomSpectre.py](./Spectres/diningRoomSpectre.py), [frontyardSpectre.py](./Spectres/frontyardSpectre.py), [livingRoomSpectre.py](./Spectres/livingRoomSpectre.py), [masterBedroomSpecter.py](./Spectres/masterBedroomSpecter.py), and [outdoorSpecter.py](./Spectres/outdoorSpecter.py). They include brightness/color-temperature and manual-trigger handling. No lifecycle refactor was needed for this group.
+The Spectres share a synchronous `main()`/`loop_forever()` lifecycle, MQTT connection callbacks, and a common state/discovery setup. Nine scripts form the feature-rich template: [backGardenSpectre.py](./Spectres/backGardenSpectre.py), [BackyardSpecter.py](./Spectres/BackyardSpecter.py), [basementSpectre.py](./Spectres/basementSpectre.py), [diningRoomSpectre.py](./Spectres/diningRoomSpectre.py), [frontyardSpectre.py](./Spectres/frontyardSpectre.py), [kitchenSpecter.py](./Spectres/kitchenSpecter.py), [livingRoomSpectre.py](./Spectres/livingRoomSpectre.py), [masterBedroomSpecter.py](./Spectres/masterBedroomSpecter.py), and [outdoorSpecter.py](./Spectres/outdoorSpecter.py). They include brightness/color-temperature and manual-trigger handling.
 
 Differences within this group:
 
-- [kitchenSpecter.py](./Spectres/kitchenSpecter.py) follows the feature-rich structure but adds a separate `_set_power()` helper.
-- [arrivalOverride.py](./Spectres/arrivalOverride.py) and [bugZapperSpectre.py](./Spectres/bugZapperSpectre.py) are reduced power-only variants; they omit the brightness/color-temperature and manual-trigger handling used by the feature-rich group.
+- [arrivalOverride.py](./Spectres/arrivalOverride.py), [bugZapperSpectre.py](./Spectres/bugZapperSpectre.py), and [christmasTreeSpectre.py](./Spectres/christmasTreeSpectre.py) are reduced power-only variants; they omit the brightness/color-temperature and manual-trigger handling used by the feature-rich group.
+- [kitchenSpecter.py](./Spectres/kitchenSpecter.py) adds a separate `_set_power()` helper to the feature-rich structure.
 - Spectre filenames vary between camelCase and PascalCase, and between the spellings `Spectre` and `Specter` (for example, `backGardenSpectre.py` versus `BackyardSpecter.py`).
 
 All scripts in Actions, Routers, and Spectres now derive the repository root from `__file__` and add it to `sys.path` before importing `automation_credentials`. The Tools that read credentials use an explicit root-relative file path instead.
