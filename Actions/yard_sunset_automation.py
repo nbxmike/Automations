@@ -9,11 +9,17 @@ import json
 import logging
 import math
 import socket
+import sys
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlencode
 from urllib.request import urlopen
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
 from paho.mqtt import client as mqtt_client

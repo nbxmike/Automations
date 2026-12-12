@@ -31,6 +31,20 @@ sudo ./install_dependencies.sh
 sudo ./install_services.sh --all
 ```
 
+## Offline regression tests
+
+Run the Python regression suite before and after changing automation scripts:
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The suite checks syntax and import/entry-point coverage for every production
+script, along with baseline MQTT routing, state publication, and tool behavior.
+MQTT, controller, and device interactions are mocked; passing tests do not
+replace a live-service and hardware smoke test. These are behavioral regression
+tests, not latency or throughput benchmarks.
+
 ## Local credentials
 
 Each automation script now reads its broker and controller credentials from a local file named `automation_credentials.py`. That file is git-ignored, so the real username/password values are kept off the remote repository.

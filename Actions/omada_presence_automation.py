@@ -15,11 +15,18 @@ Required packages:
 import asyncio
 import logging
 import socket
+import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Iterable, List, Optional
 
 import requests
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
 from automation_credentials import (
     MQTT_BROKER,
     MQTT_PASS,

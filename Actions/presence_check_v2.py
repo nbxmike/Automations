@@ -3,8 +3,13 @@ import json
 import time
 import sys
 import socket
+from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import (
     MQTT_BROKER,
