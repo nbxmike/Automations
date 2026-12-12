@@ -362,13 +362,11 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
-    logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}:{MQTT_PORT}...")
-    client.connect(MQTT_BROKER, MQTT_PORT)
-
-    client.loop_start()
-    logging.info("Yard night presence off automation running. Press Ctrl+C to exit.")
-
     try:
+        logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}:{MQTT_PORT}...")
+        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.loop_start()
+        logging.info("Yard night presence off automation running. Press Ctrl+C to exit.")
         while True:
             if not _eligible_to_countdown():
                 _clear_countdown("conditions not eligible")

@@ -212,13 +212,11 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
-    logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
-    client.connect(MQTT_BROKER, MQTT_PORT)
-
-    client.loop_start()
-    logging.info("Yard sunset automation script running. Press Ctrl+C to exit.")
-
     try:
+        logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
+        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.loop_start()
+        logging.info("Yard sunset automation script running. Press Ctrl+C to exit.")
         while True:
             now = datetime.now().astimezone()
             sunset = _get_sunset_time()
@@ -226,7 +224,7 @@ async def main():
             if sunset is not None:
                 if now >= sunset and not sunset_triggered:
                     logging.info("Sunset reached. Turning on both outlets.")
-                    send_sunset_on_command(client)
+                    await asyncio.to_thread(send_sunset_on_command, client)
                     sunset_triggered = True
                 elif now < sunset and sunset_triggered:
                     sunset_triggered = False

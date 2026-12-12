@@ -1,7 +1,9 @@
 import ast
+import asyncio
 from contextlib import nullcontext
 from datetime import date
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 import shutil
@@ -9,7 +11,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from script_test_support import (
     ROOT,
@@ -132,6 +134,19 @@ class ScriptInventoryTests(unittest.TestCase):
                         sys.modules.pop(module_name, None)
                         sys.modules.pop("automation_credentials", None)
 
+    def test_role_entry_points_follow_their_lifecycle_patterns(self):
+        for path in sorted((ROOT / "Actions").glob("*.py")):
+            with self.subTest(path=path.name):
+                self.assertTrue(
+                    inspect.iscoroutinefunction(load_script(path).main)
+                )
+        for directory in ("Routers", "Spectres"):
+            for path in sorted((ROOT / directory).glob("*.py")):
+                with self.subTest(path=f"{directory}/{path.name}"):
+                    self.assertFalse(
+                        inspect.iscoroutinefunction(load_script(path).main)
+                    )
+
 
 class SpectreBaselineTests(unittest.TestCase):
     def test_each_spectre_publishes_power_state_when_commanded_on(self):
@@ -167,6 +182,22 @@ class SpectreBaselineTests(unittest.TestCase):
 
 
 class RouterBaselineTests(unittest.TestCase):
+    def test_all_routers_use_loop_forever_and_disconnect_on_shutdown(self):
+        for path in sorted((ROOT / "Routers").glob("*.py")):
+            module = load_script(path)
+            client = MagicMock()
+            client.loop_forever.side_effect = KeyboardInterrupt
+            with self.subTest(path=path.name), patch.object(
+                module.mqtt_client, "Client", return_value=client, create=True
+            ):
+                module.main()
+                client.connect.assert_called_once_with(
+                    module.MQTT_BROKER, module.MQTT_PORT
+                )
+                client.loop_forever.assert_called_once_with()
+                client.loop_start.assert_not_called()
+                client.disconnect.assert_called_once_with()
+
     def test_backyard_on_fans_out_and_off_only_disables_first_outlet(self):
         module = load_script("Routers/backyard_spectre_router.py")
         on_client = RecordingClient()
@@ -271,6 +302,113 @@ class RouterBaselineTests(unittest.TestCase):
 
 
 class ActionBaselineTests(unittest.TestCase):
+    def test_presence_checker_runs_api_polling_off_loop_and_cleans_up(self):
+        module = load_script("Actions/presence_check_v2.py")
+        client = MagicMock()
+        api = MagicMock()
+        api.fetch_clients.return_value = None
+        module.create_mqtt_client = MagicMock(return_value=client)
+        module.OmadaOpenAPI = MagicMock(return_value=api)
+        thread_calls = []
+
+        class StopPolling(Exception):
+            pass
+
+        async def run_in_thread(function, *args):
+            thread_calls.append((function, args))
+            return function(*args)
+
+        async def stop_polling(_):
+            raise StopPolling
+
+        module.asyncio = types.SimpleNamespace(
+            to_thread=run_in_thread,
+            sleep=stop_polling,
+        )
+        with self.assertRaises(StopPolling):
+            asyncio.run(module.main())
+
+        self.assertIn((api.fetch_clients, (module.SITE_ID,)), thread_calls)
+        client.connect.assert_called_once_with(module.MQTT_BROKER, module.MQTT_PORT)
+        client.loop_start.assert_called_once_with()
+        client.loop_stop.assert_called_once_with()
+        client.disconnect.assert_called_once_with()
+
+    def test_omada_action_offloads_controller_calls_and_cleans_up(self):
+        module = load_script("Actions/omada_presence_automation.py")
+        client = MagicMock()
+        session = MagicMock()
+        module.requests.Session = MagicMock(return_value=session)
+        module.login_to_omada = MagicMock()
+        module.list_omada_clients = MagicMock(return_value=[])
+        module.everyone_is_home = MagicMock(return_value=False)
+        thread_calls = []
+
+        class StopPolling(Exception):
+            pass
+
+        async def run_in_thread(function, *args):
+            thread_calls.append(function)
+            return function(*args)
+
+        async def stop_polling(_):
+            raise StopPolling
+
+        module.asyncio = types.SimpleNamespace(
+            to_thread=run_in_thread,
+            sleep=stop_polling,
+        )
+        with self.assertRaises(StopPolling), patch.object(
+            module.mqtt_client, "Client", return_value=client, create=True
+        ):
+            asyncio.run(module.main())
+
+        self.assertEqual(
+            thread_calls,
+            [module.login_to_omada, module.list_omada_clients],
+        )
+        client.loop_start.assert_called_once_with()
+        client.loop_stop.assert_called_once_with()
+        client.disconnect.assert_called_once_with()
+        session.close.assert_called_once_with()
+
+    def test_sunset_weather_dependent_action_is_offloaded(self):
+        module = load_script("Actions/yard_sunset_automation.py")
+        client = MagicMock()
+        module._get_sunset_time = MagicMock(
+            return_value=module.datetime.now().astimezone()
+        )
+        module.sunset_triggered = False
+        module.send_sunset_on_command = MagicMock()
+        thread_calls = []
+
+        class StopPolling(Exception):
+            pass
+
+        async def run_in_thread(function, *args):
+            thread_calls.append((function, args))
+            return function(*args)
+
+        async def stop_polling(_):
+            raise StopPolling
+
+        module.asyncio = types.SimpleNamespace(
+            to_thread=run_in_thread,
+            sleep=stop_polling,
+        )
+        with self.assertRaises(StopPolling), patch.object(
+            module.mqtt_client, "Client", return_value=client, create=True
+        ):
+            asyncio.run(module.main())
+
+        self.assertEqual(
+            thread_calls,
+            [(module.send_sunset_on_command, (client,))],
+        )
+        module.send_sunset_on_command.assert_called_once_with(client)
+        client.loop_stop.assert_called_once_with()
+        client.disconnect.assert_called_once_with()
+
     def test_default_color_temperature_converts_zigbee_brightness(self):
         module = load_script("Actions/default_color_temp.py")
         self.assertEqual(module._zigbee_to_tasmota_dimmer(127), 50)

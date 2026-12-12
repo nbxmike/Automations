@@ -305,13 +305,11 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
-    logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-    client.connect(MQTT_BROKER, MQTT_PORT)
-
-    client.loop_start()
-    logging.info("Default color-temp automation running. Press Ctrl+C to exit.")
-
     try:
+        logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
+        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.loop_start()
+        logging.info("Default color-temp automation running. Press Ctrl+C to exit.")
         while True:
             await asyncio.sleep(1)
     except KeyboardInterrupt:

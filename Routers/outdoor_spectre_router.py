@@ -94,10 +94,10 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
-    logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-    client.connect(MQTT_BROKER, MQTT_PORT)
-    logging.info("Outdoor spectre MQTT router running. Press Ctrl+C to exit.")
     try:
+        logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
+        client.connect(MQTT_BROKER, MQTT_PORT)
+        logging.info("Outdoor spectre MQTT router running. Press Ctrl+C to exit.")
         client.loop_forever()
     except KeyboardInterrupt:
         logging.info("Shutting down outdoor spectre router...")

@@ -16,7 +16,6 @@ import asyncio
 import logging
 import socket
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional
@@ -383,22 +382,22 @@ async def main():
     mqtt_client_obj.username_pw_set(MQTT_USER, MQTT_PASS)
     mqtt_client_obj.reconnect_delay_set(min_delay=1, max_delay=30)
 
-    logging.info("Connecting to MQTT broker at %s:%s...", MQTT_BROKER, MQTT_PORT)
-    mqtt_client_obj.connect(MQTT_BROKER, MQTT_PORT)
-    mqtt_client_obj.loop_start()
-
     session = requests.Session()
     session.verify = False
-    login_to_omada(session)
 
     try:
+        logging.info("Connecting to MQTT broker at %s:%s...", MQTT_BROKER, MQTT_PORT)
+        mqtt_client_obj.connect(MQTT_BROKER, MQTT_PORT)
+        mqtt_client_obj.loop_start()
+
+        await asyncio.to_thread(login_to_omada, session)
         while True:
             try:
-                clients = list_omada_clients(session)
+                clients = await asyncio.to_thread(list_omada_clients, session)
                 if everyone_is_home(clients):
                     logging.info("All expected phones are home. Turning off the yard outlet 1.")
                     publish_power1_off(mqtt_client_obj)
-                    time.sleep(2)
+                    await asyncio.sleep(2)
                     # Stay in a safe state until the controller no longer reports everyone home.
                     await asyncio.sleep(POLL_SECONDS)
                     continue
@@ -411,6 +410,7 @@ async def main():
     finally:
         mqtt_client_obj.loop_stop()
         mqtt_client_obj.disconnect()
+        session.close()
 
 
 if __name__ == "__main__":

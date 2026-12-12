@@ -13,20 +13,12 @@ Reviewed the 26 Python scripts in [Actions/](./Actions/), [Routers/](./Routers/)
 
 ## Actions
 
-### Main structural outlier
+All nine Actions now use `async main()` and Paho's `loop_start()`/`loop_stop()` lifecycle. The asyncio loop owns scheduled work; blocking controller or weather calls are delegated to worker threads where needed.
 
-Eight scripts use an `async main()` and run the MQTT network loop with `loop_start()`/`loop_stop()`:
-
-- [default_color_temp.py](./Actions/default_color_temp.py)
-- [kitchen_dimming.py](./Actions/kitchen_dimming.py)
-- [kitchen_early_morning_on.py](./Actions/kitchen_early_morning_on.py)
-- [omada_presence_automation.py](./Actions/omada_presence_automation.py)
-- [yard_midnight_automation.py](./Actions/yard_midnight_automation.py)
-- [yard_presence_night_off.py](./Actions/yard_presence_night_off.py)
-- [yard_sunrise_automation.py](./Actions/yard_sunrise_automation.py)
-- [yard_sunset_automation.py](./Actions/yard_sunset_automation.py)
-
-[presence_check_v2.py](./Actions/presence_check_v2.py) is notably different: it has a synchronous, blocking polling loop, a custom Omada API class using `urllib`, and `print`-based output rather than the logging setup used by the others. It creates its MQTT client in a separate helper and does not use the shared `generate_client_id()` pattern.
+- [presence_check_v2.py](./Actions/presence_check_v2.py) now uses an async polling loop, awaits between polls, and runs its synchronous Omada `urllib` call with `asyncio.to_thread()`.
+- [omada_presence_automation.py](./Actions/omada_presence_automation.py) offloads synchronous Omada requests and uses async sleeps instead of blocking the event loop.
+- [yard_sunset_automation.py](./Actions/yard_sunset_automation.py) runs the weather-dependent sunset action in a worker thread while still waiting for its result before choosing the BackDoor brightness.
+- The other six Actions already followed the async/Paho background-loop lifecycle.
 
 ### Device/API conventions
 
@@ -37,10 +29,9 @@ Eight scripts use an `async main()` and run the MQTT network loop with `loop_sta
 
 ## Routers
 
-All six routers use the common virtual-light command interface and MQTT callbacks, but their client-loop lifecycle splits into two styles:
+All six Routers now use a synchronous `main()` with Paho `loop_forever()`, attach the same MQTT callbacks, and disconnect in `finally`. The basement and kitchen routers were changed from an async sleep loop with `loop_start()` to this direct Paho lifecycle.
 
-- Synchronous `main()` with `loop_forever()`: [backyard_spectre_router.py](./Routers/backyard_spectre_router.py), [bugZapper_spectre_router.py](./Routers/bugZapper_spectre_router.py), [frontyard_spectre_router.py](./Routers/frontyard_spectre_router.py), and [outdoor_spectre_router.py](./Routers/outdoor_spectre_router.py).
-- `async main()` with `loop_start()`/`loop_stop()`: [basement_spectre_router.py](./Routers/basement_spectre_router.py) and [kitchen_spectre_router.py](./Routers/kitchen_spectre_router.py).
+The virtual-light command interface and hardware mappings remain route-specific:
 
 The physical-device conventions differ by route:
 
@@ -51,7 +42,7 @@ The physical-device conventions differ by route:
 
 ## Spectres
 
-Eight scripts form a consistent feature-rich group: [backGardenSpectre.py](./Spectres/backGardenSpectre.py), [BackyardSpecter.py](./Spectres/BackyardSpecter.py), [basementSpectre.py](./Spectres/basementSpectre.py), [diningRoomSpectre.py](./Spectres/diningRoomSpectre.py), [frontyardSpectre.py](./Spectres/frontyardSpectre.py), [livingRoomSpectre.py](./Spectres/livingRoomSpectre.py), [masterBedroomSpecter.py](./Spectres/masterBedroomSpecter.py), and [outdoorSpecter.py](./Spectres/outdoorSpecter.py). They share the same overall state, discovery, command-handler, signal-shutdown, and `loop_forever()` structure, including brightness/color-temperature and manual-trigger handling.
+The Spectres already share a synchronous `main()`/`loop_forever()` lifecycle, MQTT connection callbacks, and a common state/discovery setup. Eight scripts form the same feature-rich template: [backGardenSpectre.py](./Spectres/backGardenSpectre.py), [BackyardSpecter.py](./Spectres/BackyardSpecter.py), [basementSpectre.py](./Spectres/basementSpectre.py), [diningRoomSpectre.py](./Spectres/diningRoomSpectre.py), [frontyardSpectre.py](./Spectres/frontyardSpectre.py), [livingRoomSpectre.py](./Spectres/livingRoomSpectre.py), [masterBedroomSpecter.py](./Spectres/masterBedroomSpecter.py), and [outdoorSpecter.py](./Spectres/outdoorSpecter.py). They include brightness/color-temperature and manual-trigger handling. No lifecycle refactor was needed for this group.
 
 Differences within this group:
 
@@ -63,8 +54,8 @@ All scripts in Actions, Routers, and Spectres now derive the repository root fro
 
 ## Suggested standardization targets
 
-1. Pick one MQTT lifecycle pattern per role and use it consistently; document any intentional async exception.
-2. Standardize client-ID construction. The root-relative credentials import bootstrap is now consistent across Actions, Routers, and Spectres.
-3. Keep hardware-specific topic translation in routers, but document the Tasmota and Zigbee2MQTT adapters separately; do not treat their topic conventions as interchangeable.
+1. **Done:** Actions use the async/Paho background-loop pattern; Routers and Spectres use synchronous `loop_forever()`.
+2. Standardize client-ID construction. The root-relative credentials import bootstrap is consistent across Actions, Routers, and Spectres.
+3. Keep hardware-specific topic translation in routers, but document Tasmota and Zigbee2MQTT adapters separately; do not treat their topic conventions as interchangeable.
 4. Choose one filename casing and the `Spectre` spelling for future files. Preserve current names unless renaming is coordinated with service/config references.
-5. Keep the two reduced Spectres and the synchronous Omada poller as intentional variants, or align them with the relevant role template if their behavior later expands.
+5. Keep the power-only Spectres as intentional capability variants.

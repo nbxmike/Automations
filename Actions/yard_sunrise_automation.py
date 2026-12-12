@@ -132,13 +132,11 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
-    logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
-    client.connect(MQTT_BROKER, MQTT_PORT)
-
-    client.loop_start()
-    logging.info("Yard sunrise automation script running. Press Ctrl+C to exit.")
-
     try:
+        logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
+        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.loop_start()
+        logging.info("Yard sunrise automation script running. Press Ctrl+C to exit.")
         while True:
             now = datetime.now().astimezone()
             sunrise = _get_today_sunrise()

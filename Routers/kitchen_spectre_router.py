@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # Routes virtual kitchenGhostly commands to physical kitchen light controllers.
-import asyncio
 import json
 import logging
 import socket
@@ -292,7 +291,7 @@ def on_disconnect(client, userdata, flags, rc, properties=None):
         logging.info("MQTT disconnected.")
 
 
-async def main():
+def main():
     client_id = generate_client_id()
     logging.info("Using MQTT client_id: %s", client_id)
 
@@ -308,20 +307,16 @@ async def main():
     client.on_disconnect = on_disconnect
 
     logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-    client.connect(MQTT_BROKER, MQTT_PORT)
-
-    client.loop_start()
-    logging.info("Kitchen spectre router running. Press Ctrl+C to exit.")
-
     try:
-        while True:
-            await asyncio.sleep(1)
+        logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
+        client.connect(MQTT_BROKER, MQTT_PORT)
+        logging.info("Kitchen spectre router running. Press Ctrl+C to exit.")
+        client.loop_forever()
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
-        client.loop_stop()
         client.disconnect()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

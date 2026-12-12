@@ -1,3 +1,4 @@
+import asyncio
 import ssl
 import json
 import time
@@ -117,8 +118,6 @@ def create_mqtt_client():
     )
     mqttc.username_pw_set(MQTT_USER, MQTT_PASS)
     mqttc.reconnect_delay_set(min_delay=1, max_delay=30)
-    mqttc.connect(MQTT_BROKER, MQTT_PORT)
-    mqttc.loop_start()
     return mqttc
 
 
@@ -201,7 +200,7 @@ class OmadaOpenAPI:
             return None
 
 
-def main():
+async def main():
     api = OmadaOpenAPI(BASE_URL, OMADAC_ID, CLIENT_ID, CLIENT_SECRET)
     target_mac_set = {normalize_mac(m): name for m, name in TARGET_MACS.items()}
     topic_map = build_phone_topic_map(TARGET_MACS)
@@ -211,8 +210,11 @@ def main():
     print(f"Publishing presence topics under: {MQTT_ROOT_TOPIC}/")
 
     try:
+        mqttc.connect(MQTT_BROKER, MQTT_PORT)
+        mqttc.loop_start()
+
         while True:
-            clients = api.fetch_clients(SITE_ID)
+            clients = await asyncio.to_thread(api.fetch_clients, SITE_ID)
 
             if clients is not None:
                 active_macs = {
@@ -235,7 +237,7 @@ def main():
 
                 publish_presence_topics(mqttc, topic_map, active_macs)
 
-            time.sleep(POLL_INTERVAL)
+            await asyncio.sleep(POLL_INTERVAL)
     finally:
         mqttc.loop_stop()
         mqttc.disconnect()
@@ -243,7 +245,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        asyncio.run(main())
     except KeyboardInterrupt:
         print("\nStopping Presence Monitor.")
         sys.exit(0)
