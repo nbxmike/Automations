@@ -37,6 +37,7 @@ class RecordingClient:
 
     def publish(self, topic, payload, **kwargs):
         self.messages.append((topic, str(payload)))
+        return types.SimpleNamespace(rc=0)
 
 
 def message(topic, payload):

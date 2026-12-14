@@ -1,5 +1,15 @@
 # Tools
 
+## Automation Surveillance
+
+[automation_surveillance.py](automation_surveillance.py) polls explicitly
+enabled, instrumented services over MQTT. Generate the list with
+`python3 Tools/build_surveillance_service_list.py`, review
+`~/.config/automation_surveillance/services.json`, and enable at least one
+eligible service before starting `automation_surveillance.service`. Files with
+the `no_automation_surveillance` marker are excluded. Setup, daily logging and
+limitations are documented in [AUTOMATION_INSTRUCTIONS.md](../AUTOMATION_INSTRUCTIONS.md).
+
 ## Automation Service Shortlist
 
 [list_automation_services.py](list_automation_services.py) produces a read-only

@@ -9,9 +9,6 @@
 #
 # After shutdown, if wyzeParkingTree and/or BackDoor is turned back ON while
 # conditions still match, the 10-minute timer is restarted.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging
@@ -27,6 +24,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import Surveillance, publish_work, start_surveillance, stop_surveillance
 from paho.mqtt import client as mqtt_client
 
 try:
@@ -60,6 +58,8 @@ NIGHT_START_HOUR = 21
 EVERYONE_HOLD_SECONDS = 600
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+surveillance = Surveillance("yard_presence_night_off", "action")
+surveillance.details = {"accepted_commands": 0}
 
 # Runtime state
 last_override_power_state: Optional[bool] = None
@@ -130,12 +130,14 @@ def _get_today_sunrise():
     global missing_sun_config_logged
 
     if Observer is None or sun is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
         if not missing_sun_config_logged:
             logging.error("astral is not installed. Install with: apt install python3-astral")
             missing_sun_config_logged = True
         return None
 
     if LATITUDE is None or LONGITUDE is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
         if not missing_sun_config_logged:
             logging.error(
                 "Set LATITUDE and LONGITUDE in yard_presence_night_off.py for sunrise checks."
@@ -144,8 +146,15 @@ def _get_today_sunrise():
         return None
 
     now = datetime.now().astimezone()
-    observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
-    return sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunrise"]
+    try:
+        observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
+        sunrise = sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunrise"]
+    except (ValueError, TypeError, KeyError):
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+        logging.error("Unable to calculate sunrise.")
+        return None
+    surveillance.condition("solar", False, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+    return sunrise
 
 
 def _is_within_night_window() -> bool:
@@ -184,12 +193,12 @@ def _eligible_to_countdown() -> bool:
 
 def send_outside_lights_off(client):
     """Turn off the same targets as midnight automation: POWER1 and BackDoor."""
-    client.publish(POWER1_OFF_TOPIC, "OFF", retain=False)
-    logging.info(f"Sent OFF command to {POWER1_OFF_TOPIC} (first outlet only)")
+    publish_work(client, POWER1_OFF_TOPIC, "OFF", surveillance, retain=False)
+    logging.info(f"Attempted OFF command to {POWER1_OFF_TOPIC} (first outlet only)")
 
     backdoor_payload = json.dumps({"state": "OFF"})
-    client.publish(BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, retain=False)
-    logging.info(f"Sent OFF command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
+    publish_work(client, BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, surveillance, retain=False)
+    logging.info(f"Attempted OFF command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
 
 
 def _start_or_restart_countdown(reason: str):
@@ -328,8 +337,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
             POWER2_STATE_TOPIC,
             BACKDOOR_STATE_TOPIC,
         ):
-            client.subscribe(topic)
-            logging.info(f"Subscribed to {topic}")
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error(f"Failed to connect to MQTT broker. rc={rc}")
 
@@ -365,9 +374,10 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    surveillance_task = start_surveillance(client, surveillance)
     try:
         logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}:{MQTT_PORT}...")
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         client.loop_start()
         logging.info("Yard night presence off automation running. Press Ctrl+C to exit.")
         while True:
@@ -405,6 +415,7 @@ async def main():
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        await stop_surveillance(surveillance, surveillance_task)
         client.loop_stop()
         client.disconnect()
 

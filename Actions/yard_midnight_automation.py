@@ -5,9 +5,6 @@
 # File renamed from wyzeParkingTree_midnight_off.py to yard_midnight_automation.py
 # to better reflect its yard/outdoor midnight automation role while preserving the
 # original MQTT topics and operational behavior.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging
@@ -23,6 +20,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import Surveillance, publish_work, start_surveillance, stop_surveillance
 from paho.mqtt import client as mqtt_client
 
 try:
@@ -50,6 +48,8 @@ OVERRIDE_STATE_TOPICS = (
 
 # Logging setup matches the kitchen automation style.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+surveillance = Surveillance("yard_midnight_automation", "action")
+surveillance.details = {"accepted_commands": 0}
 
 last_override_power_state: Optional[bool] = None
 last_override_state_time: Optional[datetime] = None
@@ -134,12 +134,12 @@ def should_skip_light_off():
 
 def send_power1_off(client):
     """Turn off the first outlet and BackDoor Zigbee light."""
-    client.publish(POWER1_OFF_TOPIC, "OFF", retain=False)
-    logging.info(f"Sent OFF command to {POWER1_OFF_TOPIC} (first outlet only)")
+    publish_work(client, POWER1_OFF_TOPIC, "OFF", surveillance, retain=False)
+    logging.info(f"Attempted OFF command to {POWER1_OFF_TOPIC} (first outlet only)")
 
     backdoor_payload = json.dumps({"state": "OFF"})
-    client.publish(BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, retain=False)
-    logging.info(f"Sent OFF command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
+    publish_work(client, BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, surveillance, retain=False)
+    logging.info(f"Attempted OFF command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
 
 
 def on_message(client, userdata, msg):
@@ -197,8 +197,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker.")
         for topic in OVERRIDE_POWER_TOPICS + OVERRIDE_STATE_TOPICS:
-            client.subscribe(topic)
-            logging.info(f"Subscribed to {topic}")
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error(f"Failed to connect to MQTT broker. rc={rc}")
 
@@ -236,9 +236,10 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    surveillance_task = start_surveillance(client, surveillance)
     try:
         logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         client.loop_start()
         logging.info("Midnight outlet-off automation script running. Press Ctrl+C to exit.")
         while True:
@@ -259,6 +260,7 @@ async def main():
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        await stop_surveillance(surveillance, surveillance_task)
         client.loop_stop()
         client.disconnect()
 

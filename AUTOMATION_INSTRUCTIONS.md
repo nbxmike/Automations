@@ -27,9 +27,81 @@ sudo ./install_dependencies.sh
 #    No sudo needed. The installer also runs this check.
 ./check_python_syntax.sh
 
-# 4. Install, enable and start the services. Needs sudo.
+# 4. Before installing surveillance, enable at least one instrumented service
+#    in its generated list; see "Automation surveillance" below.
+python3 Tools/build_surveillance_service_list.py
+
+# 5. Install, enable and start the services. Needs sudo.
 sudo ./install_services.sh --all
 ```
+
+## Automation surveillance
+
+The monitor infrastructure is installed separately from instrumentation of
+individual services. A service marked `no_automation_surveillance` is omitted
+from the list until surveillance support is added and the marker is removed.
+The generator scans matching Python/service file pairs in `Actions/`, `Routers/`,
+`Spectres/`, and `Tools/`, prints included and excluded services, and updates
+`~/.config/automation_surveillance/services.json` for the user running it.
+
+Run the generator as `pi`, review that file, and change `enabled` to `true`
+for at least one deployed service that implements the surveillance protocol:
+
+```sh
+python3 Tools/build_surveillance_service_list.py
+# Edit /home/pi/.config/automation_surveillance/services.json.
+sudo ./install_services.sh automation_surveillance
+systemctl status automation_surveillance.service
+journalctl -u automation_surveillance.service -f
+```
+
+Newly discovered entries are disabled. Re-running the generator preserves
+eligible entries' selections; restart the monitor after editing the list with
+`sudo ./reinstall_services.sh automation_surveillance`. If running the generator
+from a root shell, use `sudo -u pi python3 Tools/build_surveillance_service_list.py`
+so the file is written for the service user. The monitor fails clearly if no
+service is enabled. Prepare the list before `--all`, which also starts the
+monitor.
+
+The service uses `User=pi` and systemd's `LogsDirectory` to create
+`/var/log/automation-surveillance/`. Logs are JSON Lines in one file per local
+day; the defaults are 30 days and 150 MiB total. A receipt acknowledgment does
+not guarantee the response was logged. See
+[SERVICE_SURVEILLANCE_REQUIREMENTS.txt](SERVICE_SURVEILLANCE_REQUIREMENTS.txt)
+for the protocol and its limitations.
+
+`kitchen_dimming` supports surveillance. Its `last_success_at` is the time
+it last decoded a recognized kitchen light-state update, and `details` counts
+such updates since startup; neither proves a dimming command reached a device.
+Its readiness requires acknowledgment of its MQTT subscriptions. To monitor
+it, deploy/restart the updated service, regenerate the list as `pi`, enable
+its entry, and restart `automation_surveillance`.
+
+`default_color_temp` reports `successful_default_cycles` and the last
+cycle's `last_brightness` and `last_color_temp` in `details`. A successful
+cycle completed its default evaluation with every attempted MQTT publish
+accepted locally; values are null when not yet known or skipped because a
+manual setting was supplied. These are commanded defaults, not device
+confirmations. `last_success_at` is the time of that cycle. Missing solar
+configuration and its observed recovery are also queued as events.
+
+All Action services import `automation_surveillance_support.py` from the
+repository root. Copy that file to `/home/pi/automations` before deploying or
+restarting updated scripts. They retry initial broker failures instead of
+terminating immediately. Enable the desired generated list entries and
+restart the monitor to include them. `omada_presence_automation` remains
+excluded from the installer and must be explicitly deployed separately if
+needed; its controller login also retries after an initial failure.
+
+The early-morning and yard Actions report `accepted_commands` and the time
+of the latest locally accepted automation publish; this is not physical-device
+confirmation. Sunrise/sunset Actions also report the most recently calculated
+time and trigger flag; the early-morning Action reports its last calculated
+sunrise. Missing or uncomputable solar information generates an event. The
+sunset Action also reports weather retrieval failures and recoveries.
+The two Omada Actions report `successful_polls` and the last successful
+controller-poll time, plus controller failure/recovery events; surveillance
+does not include individual presence, phone names, or device identifiers.
 
 ## Offline regression tests
 

@@ -1,8 +1,5 @@
 # Monitors kitchen presence and light states over MQTT, dimming after vacancy
 # and restoring algorithm-dimmed lights after sustained occupancy.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 from concurrent.futures import CancelledError as FutureCancelledError
 import json
@@ -17,6 +14,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import Surveillance as SurveillanceBase
+from automation_surveillance_support import publish_observed
 from paho.mqtt import client as mqtt_client
 
 # --- Configuration ---
@@ -76,6 +75,25 @@ ASSUME_EMPTY_WHEN_PRESENCE_UNKNOWN = True
 # Logging Setup
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 
+
+class Surveillance(SurveillanceBase):
+    def __init__(self, clock=None, wall_clock=None):
+        super().__init__("kitchen_dimming", "action", clock, wall_clock)
+        self.details["light_state_updates"] = 0
+
+    def light_update(self):
+        with self.lock:
+            self.last_success_at = int(self.wall_clock())
+            self.details["light_state_updates"] += 1
+
+
+surveillance = Surveillance()
+
+
+def _publish_observed(client, topic, payload):
+    return publish_observed(client, topic, payload, surveillance)
+
+
 idle_task = None
 presence_task = None
 last_presence_state: Optional[bool] = None
@@ -127,7 +145,7 @@ def _publish_tasmota_strip(client, brightness, color_temp=None):
         tasmota_ct = max(TASMOTA_CT_MIN, min(TASMOTA_CT_MAX, color_temp))
         commands.append(_tasmota_light_command(f"CT {tasmota_ct}"))
     backlog = "; ".join(commands)
-    client.publish(TASMOTA_STRIP_BACKLOG_TOPIC, backlog)
+    _publish_observed(client, TASMOTA_STRIP_BACKLOG_TOPIC, backlog)
     return backlog
 
 
@@ -168,7 +186,7 @@ def send_dim_command(client):
         )
 
     for topic in dim_targets:
-        client.publish(topic, payload)
+        _publish_observed(client, topic, payload)
         state_topic = SET_TO_STATE_TOPIC[topic]
         algorithm_dimmed[state_topic] = True
         auto_command_pending[state_topic] = True
@@ -178,7 +196,8 @@ def send_dim_command(client):
         )
 
     if dimmer_needs_command:
-        client.publish(
+        _publish_observed(
+            client,
             DIMMER_SET_TOPIC,
             json.dumps(
                 {
@@ -206,7 +225,8 @@ def send_brighten_command(client):
     ]
 
     for topic in targets:
-        client.publish(
+        _publish_observed(
+            client,
             topic,
             json.dumps(
                 {
@@ -235,7 +255,8 @@ def send_brighten_command(client):
     if _needs_brightness_command(
         DIMMER_STATE_TOPIC, BRIGHTEN_BRIGHTNESS, brighten=True
     ):
-        client.publish(
+        _publish_observed(
+            client,
             DIMMER_SET_TOPIC,
             json.dumps(
                 {
@@ -284,8 +305,11 @@ def _log_idle_task_result(future):
         future.result()
     except FutureCancelledError:
         logging.info("Idle timer task cancelled.")
-    except Exception as exc:
-        logging.exception(f"Idle task failed unexpectedly: {exc}")
+    except Exception:
+        surveillance.task_result(False)
+        logging.error("Idle timer task failed unexpectedly.")
+    else:
+        surveillance.task_result(True)
 
 
 def _any_light_on():
@@ -424,6 +448,9 @@ async def handle_occupied(client):
 def on_message(client, userdata, msg, loop):
     """Handle incoming MQTT messages from the presence sensor."""
     global idle_task, last_presence_state, manual_dim_cycle_active
+    if msg.topic in (surveillance.REQUEST_TOPIC, surveillance.ACK_TOPIC):
+        surveillance.message(client, msg)
+        return
     try:
         raw_payload = msg.payload.decode(errors="replace").strip()
 
@@ -490,6 +517,7 @@ def on_message(client, userdata, msg, loop):
                     logging.info("Ignoring light update without state data on %s", msg.topic)
                     return
 
+            surveillance.light_update()
             previous_state = strip_power_state.get(light_key)
             previous_brightness = light_brightness.get(light_key)
             if light_is_on is not None:
@@ -558,28 +586,42 @@ def on_message(client, userdata, msg, loop):
 def on_connect(client, userdata, flags, rc, properties=None):
     """Subscribe on every (re)connect so the service recovers from broker drops."""
     if rc == 0:
+        surveillance.connection_succeeded()
         logging.info("MQTT connected.")
-        client.subscribe(PRESENCE_SENSOR_TOPIC)
-        logging.info("Subscribed to %s", PRESENCE_SENSOR_TOPIC)
+        if surveillance.subscribe(client, PRESENCE_SENSOR_TOPIC):
+            logging.info("Requested subscription to %s", PRESENCE_SENSOR_TOPIC)
         for topic in LIGHT_STATE_TOPICS:
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
         for topic in TASMOTA_STRIP_STATE_TOPICS:
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
-        client.publish(TASMOTA_STRIP_STATE_REQUEST_TOPIC, "")
-        logging.info("Requested state from %s", TASMOTA_STRIP_STATE_REQUEST_TOPIC)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
+        if _publish_observed(client, TASMOTA_STRIP_STATE_REQUEST_TOPIC, "").rc == 0:
+            logging.info("Requested state from %s", TASMOTA_STRIP_STATE_REQUEST_TOPIC)
         for topic in sorted(MANUAL_POWER_TRIGGER_STATE_TOPICS):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
         for topic in sorted(MANUAL_BRIGHTNESS_TRIGGER_STATE_TOPICS):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
+        surveillance.subscribe(client, surveillance.REQUEST_TOPIC, qos=1)
+        surveillance.subscribe(client, surveillance.ACK_TOPIC, qos=1)
     else:
+        surveillance.connection_failed()
         logging.error("MQTT connect failed. rc=%s", rc)
 
 
+def on_connect_fail(client, userdata):
+    surveillance.connection_failed()
+    logging.warning("MQTT connection failed; retrying.")
+
+
+def on_subscribe(client, userdata, mid, reason_codes, properties=None):
+    surveillance.subscribed(mid, reason_codes)
+
+
 def on_disconnect(client, userdata, flags, rc, properties=None):
+    surveillance.disconnected(rc != 0)
     if rc != 0:
         logging.warning("MQTT disconnected unexpectedly (rc=%s). Reconnecting...", rc)
     else:
@@ -606,18 +648,23 @@ async def main():
     # Attach message handler
     client.on_message = lambda c, u, m: on_message(c, u, m, loop)
     client.on_connect = on_connect
+    client.on_connect_fail = on_connect_fail
+    client.on_subscribe = on_subscribe
     client.on_disconnect = on_disconnect
 
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         client.loop_start()
         logging.info("Automation script running. Press Ctrl+C to exit.")
         while True:
             await asyncio.sleep(1)
+            surveillance.tick(client)
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        with surveillance.lock:
+            surveillance.stopping = True
         client.loop_stop()
         client.disconnect()
 

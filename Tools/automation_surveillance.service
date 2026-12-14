@@ -1,0 +1,20 @@
+[Unit]
+Description=Automation surveillance MQTT monitor
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/automations
+Environment=HOME=/home/pi
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/pi/automations/Tools/automation_surveillance.py --config /home/pi/.config/automation_surveillance/services.json
+LogsDirectory=automation-surveillance
+LogsDirectoryMode=0750
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

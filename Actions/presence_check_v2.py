@@ -1,6 +1,3 @@
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import ssl
 import json
@@ -27,6 +24,12 @@ from automation_credentials import (
     OMADA_SITE_ID,
 )
 from paho.mqtt import client as mqtt_client
+from automation_surveillance_support import (
+    Surveillance, publish_observed, start_surveillance, stop_surveillance,
+)
+
+surveillance = Surveillance("presence_check_v2", "action")
+surveillance.details = {"successful_polls": 0}
 
 # ================= Configuration =================
 OMADA_HOST = OMADA_BASE_URL.replace("https://", "").replace("http://", "").split(":")[0]
@@ -107,9 +110,9 @@ def publish_presence_topics(mqttc, topic_map, active_macs):
         is_present = mac in active_macs
         if not is_present:
             everyone_home = False
-        mqttc.publish(topic, "true" if is_present else "false", retain=True)
+        publish_observed(mqttc, topic, "true" if is_present else "false", surveillance, retain=True)
 
-    mqttc.publish(f"{MQTT_ROOT_TOPIC}/everyone", "true" if everyone_home else "false", retain=True)
+    publish_observed(mqttc, f"{MQTT_ROOT_TOPIC}/everyone", "true" if everyone_home else "false", surveillance, retain=True)
 
 
 def create_mqtt_client():
@@ -212,14 +215,23 @@ async def main():
     print("Starting Omada Presence Monitoring Service...")
     print(f"Publishing presence topics under: {MQTT_ROOT_TOPIC}/")
 
+    surveillance_task = start_surveillance(mqttc, surveillance)
     try:
-        mqttc.connect(MQTT_BROKER, MQTT_PORT)
+        mqttc.connect_async(MQTT_BROKER, MQTT_PORT)
         mqttc.loop_start()
 
         while True:
-            clients = await asyncio.to_thread(api.fetch_clients, SITE_ID)
+            try:
+                clients = await asyncio.to_thread(api.fetch_clients, SITE_ID)
+            except (OSError, ValueError, TypeError):
+                print("[API ERROR] Controller polling failed.")
+                clients = None
 
             if clients is not None:
+                surveillance.condition("controller", False, "CONTROLLER_REQUEST_FAILED", "CONTROLLER_RECOVERED", "Controller polling", category="controller")
+                with surveillance.lock:
+                    polls = surveillance.details.get("successful_polls", 0) + 1
+                    surveillance.record_success(successful_polls=polls)
                 active_macs = {
                     client_mac(c): c
                     for c in clients
@@ -239,9 +251,12 @@ async def main():
                         print(f" [-] ABSENT : {name} ({mac})")
 
                 publish_presence_topics(mqttc, topic_map, active_macs)
+            else:
+                surveillance.condition("controller", True, "CONTROLLER_REQUEST_FAILED", "CONTROLLER_RECOVERED", "Controller polling", category="controller")
 
             await asyncio.sleep(POLL_INTERVAL)
     finally:
+        await stop_surveillance(surveillance, surveillance_task)
         mqttc.loop_stop()
         mqttc.disconnect()
 

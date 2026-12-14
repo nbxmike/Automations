@@ -4,9 +4,6 @@
 # File renamed from wyzeParkingTree_sunset.py to yard_sunset_automation.py
 # to better describe the yard automation while preserving the original MQTT topics
 # and outlet behavior.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging
@@ -25,6 +22,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import Surveillance, publish_work, start_surveillance, stop_surveillance
 from paho.mqtt import client as mqtt_client
 
 try:
@@ -64,6 +62,8 @@ POWER_STATE_TOPICS = [
 
 # Logging setup matches the kitchen script style.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+surveillance = Surveillance("yard_sunset_automation", "action")
+surveillance.details = {"accepted_commands": 0, "sunset_at": None, "sunset_triggered": False}
 
 last_power_state = {topic: None for topic in POWER_STATE_TOPICS}
 sunset_triggered = False
@@ -87,12 +87,14 @@ def _get_sunset_time():
     global missing_sun_config_logged
 
     if Observer is None or sun is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
         if not missing_sun_config_logged:
             logging.error("astral is not installed. Install with: pip install astral")
             missing_sun_config_logged = True
         return None
 
     if LATITUDE is None or LONGITUDE is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
         if not missing_sun_config_logged:
             logging.error(
                 "Set LATITUDE and LONGITUDE in yard_sunset_automation.py for sunset checks."
@@ -101,13 +103,21 @@ def _get_sunset_time():
         return None
 
     now = datetime.now().astimezone()
-    observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
-    return sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunset"]
+    try:
+        observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
+        sunset = sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunset"]
+    except (ValueError, TypeError, KeyError):
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+        logging.error("Unable to calculate sunset.")
+        return None
+    surveillance.condition("solar", False, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+    return sunset
 
 
 def _get_outdoor_temperature_f():
     """Return approximate current air temperature from Open-Meteo, or None."""
     if LATITUDE is None or LONGITUDE is None:
+        surveillance.condition("weather", True, "WEATHER_UNAVAILABLE", "WEATHER_RECOVERED", "Weather data")
         logging.warning("No weather coordinates configured; using BackDoor 25%% brightness.")
         return None
     query = urlencode({
@@ -134,8 +144,10 @@ def _get_outdoor_temperature_f():
         if age < -300 or age > WEATHER_MAX_AGE_SECONDS:
             raise ValueError("weather reading is stale or in the future")
         logging.info("Open-Meteo outdoor temperature: %.1f F", temperature)
+        surveillance.condition("weather", False, "WEATHER_UNAVAILABLE", "WEATHER_RECOVERED", "Weather data")
         return temperature
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        surveillance.condition("weather", True, "WEATHER_UNAVAILABLE", "WEATHER_RECOVERED", "Weather data")
         logging.warning("Outdoor temperature unavailable (%s); using BackDoor 25%% brightness.", exc)
         return None
 
@@ -143,14 +155,14 @@ def _get_outdoor_temperature_f():
 def send_sunset_on_command(client):
     """Send ON commands to both Wyze relays and selected Zigbee lights."""
     for topic in POWER_COMMAND_TOPICS:
-        client.publish(topic, "ON", retain=False)
-        logging.info(f"Sent sunset ON command to {topic}")
+        publish_work(client, topic, "ON", surveillance, retain=False)
+        logging.info(f"Attempted sunset ON command to {topic}")
 
     garden_payload = json.dumps({"state": "ON"})
-    client.publish(GARDEN_LIGHTS_SET_TOPIC, garden_payload, retain=False)
-    logging.info(f"Sent sunset ON command to {GARDEN_LIGHTS_SET_TOPIC}: {garden_payload}")
-    client.publish(GARDEN_PATH_SET_TOPIC, garden_payload, retain=False)
-    logging.info(f"Sent sunset ON command to {GARDEN_PATH_SET_TOPIC}: {garden_payload}")
+    publish_work(client, GARDEN_LIGHTS_SET_TOPIC, garden_payload, surveillance, retain=False)
+    logging.info(f"Attempted sunset ON command to {GARDEN_LIGHTS_SET_TOPIC}: {garden_payload}")
+    publish_work(client, GARDEN_PATH_SET_TOPIC, garden_payload, surveillance, retain=False)
+    logging.info(f"Attempted sunset ON command to {GARDEN_PATH_SET_TOPIC}: {garden_payload}")
 
     temperature = _get_outdoor_temperature_f()
     brightness = (
@@ -160,8 +172,8 @@ def send_sunset_on_command(client):
     )
     logging.info("BackDoor sunset brightness: %s%%", 50 if brightness == BACKDOOR_COOL_BRIGHTNESS else 25)
     backdoor_payload = json.dumps({"state": "ON", "brightness": brightness})
-    client.publish(BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, retain=False)
-    logging.info(f"Sent sunset ON command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
+    publish_work(client, BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, surveillance, retain=False)
+    logging.info(f"Attempted sunset ON command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
 
 
 def on_message(client, userdata, msg):
@@ -184,8 +196,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker.")
         for topic in POWER_STATE_TOPICS:
-            client.subscribe(topic)
-            logging.info(f"Subscribed to {topic}")
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error(f"Failed to connect to MQTT broker. rc={rc}")
 
@@ -215,9 +227,10 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    surveillance_task = start_surveillance(client, surveillance)
     try:
         logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         client.loop_start()
         logging.info("Yard sunset automation script running. Press Ctrl+C to exit.")
         while True:
@@ -232,10 +245,16 @@ async def main():
                 elif now < sunset and sunset_triggered:
                     sunset_triggered = False
 
+            with surveillance.lock:
+                surveillance.details.update(
+                    sunset_at=int(sunset.timestamp()) if sunset is not None else None,
+                    sunset_triggered=sunset_triggered,
+                )
             await asyncio.sleep(30)
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        await stop_surveillance(surveillance, surveillance_task)
         client.loop_stop()
         client.disconnect()
 

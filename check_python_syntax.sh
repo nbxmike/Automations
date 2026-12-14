@@ -28,6 +28,7 @@ done
 cd "$SCRIPT_DIR" || exit 1
 
 python_files=(
+    "automation_surveillance_support.py"
     "Routers/backyard_spectre_router.py"
     "Routers/basement_spectre_router.py"
     "Routers/bugZapper_spectre_router.py"
@@ -56,6 +57,8 @@ python_files=(
     "Spectres/masterBedroomSpecter.py"
     "Spectres/outdoorSpecter.py"
     "Tools/mqtt_activity_logger.py"
+    "Tools/automation_surveillance.py"
+    "Tools/build_surveillance_service_list.py"
 )
 
 # Keep this list aligned with install/reinstall script exclusions.

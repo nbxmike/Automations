@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 # Applies default kitchen brightness/color temperature after manual ON events
 # when those values were not explicitly provided by MQTT commands.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging
@@ -19,6 +16,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import Surveillance as SurveillanceBase
+from automation_surveillance_support import publish_observed
 from paho.mqtt import client as mqtt_client
 
 try:
@@ -77,6 +76,41 @@ TRANSITION_SECONDS = 3
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 
+
+class Surveillance(SurveillanceBase):
+    def __init__(self, clock=None, wall_clock=None):
+        super().__init__("default_color_temp", "action", clock, wall_clock)
+        self.details = {
+            "successful_default_cycles": 0,
+            "last_brightness": None,
+            "last_color_temp": None,
+        }
+        self.solar_config_missing = False
+
+    def completed_cycle(self, brightness, color_temp):
+        with self.lock:
+            self.last_success_at = int(self.wall_clock())
+            self.details["successful_default_cycles"] += 1
+            self.details["last_brightness"] = brightness
+            self.details["last_color_temp"] = color_temp
+
+    def solar_available(self, available):
+        with self.lock:
+            if not available and not self.solar_config_missing:
+                self.solar_config_missing = True
+                self._event("SOLAR_CONFIG_UNAVAILABLE", "automation", "Solar configuration unavailable")
+            elif available and self.solar_config_missing:
+                self.solar_config_missing = False
+                self._event("SOLAR_CONFIG_RECOVERED", "automation", "Solar configuration restored")
+
+
+surveillance = Surveillance()
+
+
+def _publish_observed(client, topic, payload):
+    return publish_observed(client, topic, payload, surveillance)
+
+
 last_kitchen_power_state: Optional[bool] = None
 manual_brightness_seen = False
 manual_color_temp_seen = False
@@ -122,6 +156,7 @@ def _is_nighttime():
     global missing_sun_config_logged
 
     if Observer is None or sun is None or LATITUDE is None or LONGITUDE is None:
+        surveillance.solar_available(False)
         if not missing_sun_config_logged:
             logging.error(
                 "Astral and kitchen coordinates are required for daylight defaults. "
@@ -133,6 +168,7 @@ def _is_nighttime():
     now = datetime.now().astimezone()
     observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
     solar_events = sun(observer, date=now.date(), tzinfo=now.tzinfo)
+    surveillance.solar_available(True)
     return now >= solar_events["sunset"] or now < solar_events["sunrise"]
 
 
@@ -150,6 +186,9 @@ async def _apply_defaults_after_delay(client):
             logging.info("Virtual kitchen device is no longer ON; skipping default apply.")
             return
 
+        success = True
+        applied_brightness = None
+        applied_color_temp = None
         if not manual_brightness_seen:
             payload = json.dumps(
                 {
@@ -158,19 +197,19 @@ async def _apply_defaults_after_delay(client):
                 }
             )
             for topic in STRIP_TOPICS:
-                client.publish(topic, payload)
-            client.publish(
+                success = _publish_observed(client, topic, payload).rc == 0 and success
+            result = _publish_observed(
+                client,
                 TASMOTA_STRIP_BACKLOG_TOPIC,
                 _tasmota_light_command(
                     f"Dimmer {_zigbee_to_tasmota_dimmer(DEFAULT_BRIGHTNESS)}",
                     TRANSITION_SECONDS,
                 ),
             )
-            client.publish(DIMMER_SET_TOPIC, payload)
-            logging.info(
-                "Applied default brightness=%s to kitchen devices after manual ON.",
-                DEFAULT_BRIGHTNESS,
-            )
+            success = result.rc == 0 and success
+            success = _publish_observed(client, DIMMER_SET_TOPIC, payload).rc == 0 and success
+            applied_brightness = DEFAULT_BRIGHTNESS
+            logging.info("Attempted default brightness=%s after manual ON.", DEFAULT_BRIGHTNESS)
         else:
             logging.info("Skipped default brightness: manual brightness command detected.")
 
@@ -183,18 +222,20 @@ async def _apply_defaults_after_delay(client):
                 }
             )
             for topic in STRIP_TOPICS:
-                client.publish(topic, color_payload)
+                success = _publish_observed(client, topic, color_payload).rc == 0 and success
             tasmota_ct = max(TASMOTA_CT_MIN, min(TASMOTA_CT_MAX, target_color_temp))
-            client.publish(
+            result = _publish_observed(
+                client,
                 TASMOTA_STRIP_BACKLOG_TOPIC,
                 _tasmota_light_command(f"CT {tasmota_ct}", TRANSITION_SECONDS),
             )
-            logging.info(
-                "Applied default color_temp=%s to kitchen strips after manual ON.",
-                target_color_temp,
-            )
+            success = result.rc == 0 and success
+            applied_color_temp = target_color_temp
+            logging.info("Attempted default color_temp=%s after manual ON.", target_color_temp)
         else:
             logging.info("Skipped default color temp: manual color-temp command detected.")
+        if success:
+            surveillance.completed_cycle(applied_brightness, applied_color_temp)
     except asyncio.CancelledError:
         logging.info("Default apply timer cancelled before completion.")
 
@@ -205,7 +246,10 @@ def _log_task_result(future):
     except FutureCancelledError:
         logging.info("Default apply task cancelled.")
     except Exception:
-        logging.exception("Default apply task failed unexpectedly.")
+        surveillance.task_result(False)
+        logging.error("Default apply task failed unexpectedly.")
+    else:
+        surveillance.task_result(True)
 
 
 def _start_default_apply_timer(client, loop):
@@ -225,6 +269,9 @@ def _start_default_apply_timer(client, loop):
 
 def on_message(client, userdata, msg, loop):
     global last_kitchen_power_state, manual_brightness_seen, manual_color_temp_seen
+    if msg.topic in (surveillance.REQUEST_TOPIC, surveillance.ACK_TOPIC):
+        surveillance.message(client, msg)
+        return
     payload = msg.payload.decode(errors="replace").strip()
     topic = msg.topic
 
@@ -267,24 +314,38 @@ def on_message(client, userdata, msg, loop):
 
 def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
+        surveillance.connection_succeeded()
         logging.info("MQTT connected.")
         for topic in sorted(KITCHEN_POWER_STATE_TOPICS):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
         for topic in sorted(MANUAL_POWER_TRIGGER_STATE_TOPICS):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
         for topic in sorted(MANUAL_BRIGHTNESS_TRIGGER_STATE_TOPICS):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
         for topic in sorted(MANUAL_COLOR_TEMP_TRIGGER_STATE_TOPICS):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
+        surveillance.subscribe(client, surveillance.REQUEST_TOPIC, qos=1)
+        surveillance.subscribe(client, surveillance.ACK_TOPIC, qos=1)
     else:
+        surveillance.connection_failed()
         logging.error("MQTT connect failed. rc=%s", rc)
 
 
+def on_connect_fail(client, userdata):
+    surveillance.connection_failed()
+    logging.warning("MQTT connection failed; retrying.")
+
+
+def on_subscribe(client, userdata, mid, reason_codes, properties=None):
+    surveillance.subscribed(mid, reason_codes)
+
+
 def on_disconnect(client, userdata, flags, rc, properties=None):
+    surveillance.disconnected(rc != 0)
     if rc != 0:
         logging.warning("MQTT disconnected unexpectedly (rc=%s). Reconnecting...", rc)
     else:
@@ -306,19 +367,24 @@ async def main():
 
     client.on_message = lambda c, u, m: on_message(c, u, m, loop)
     client.on_connect = on_connect
+    client.on_connect_fail = on_connect_fail
+    client.on_subscribe = on_subscribe
     client.on_disconnect = on_disconnect
 
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         client.loop_start()
         logging.info("Default color-temp automation running. Press Ctrl+C to exit.")
         while True:
             await asyncio.sleep(1)
+            surveillance.tick(client)
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
         _cancel_pending_default_task("service shutdown")
+        with surveillance.lock:
+            surveillance.stopping = True
         client.loop_stop()
         client.disconnect()
 

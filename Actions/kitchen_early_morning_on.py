@@ -1,9 +1,6 @@
 # Turns on the kitchen LED strips, Girier dimmer, and first Wyze plug outlet when
 # presence is detected between 05:00 local time and sunrise. The lights are set
 # to 350 mireds and brightness 200, matching the desired warm early-morning scene.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging
@@ -18,6 +15,9 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import (
+    Surveillance, publish_observed, publish_work, start_surveillance, stop_surveillance,
+)
 from paho.mqtt import client as mqtt_client
 
 try:
@@ -83,6 +83,8 @@ LONGITUDE: Optional[float] = -70.68931574583688
 
 # Logging Setup
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+surveillance = Surveillance("kitchen_early_morning_on", "action")
+surveillance.details = {"accepted_commands": 0, "sunrise_at": None}
 
 last_motion_state: Dict[str, Optional[bool]] = {topic: None for topic in PRESENCE_SENSOR_TOPICS}
 device_state: Dict[str, Optional[bool]] = {topic: None for topic in DEVICE_STATE_TOPICS}
@@ -157,12 +159,18 @@ def _is_before_sunrise_after_five_am():
     global missing_sun_config_logged
 
     if Observer is None or sun is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+        with surveillance.lock:
+            surveillance.details["sunrise_at"] = None
         if not missing_sun_config_logged:
             logging.error("astral is not installed. Install with: apt install python3-astral")
             missing_sun_config_logged = True
         return False
 
     if LATITUDE is None or LONGITUDE is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+        with surveillance.lock:
+            surveillance.details["sunrise_at"] = None
         if not missing_sun_config_logged:
             logging.error(
                 "Set LATITUDE and LONGITUDE in kitchen_early_morning_on.py for sunrise checks."
@@ -171,8 +179,18 @@ def _is_before_sunrise_after_five_am():
         return False
 
     now = datetime.now().astimezone()
-    observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
-    sunrise = sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunrise"]
+    try:
+        observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
+        sunrise = sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunrise"]
+    except (ValueError, TypeError, KeyError):
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+        with surveillance.lock:
+            surveillance.details["sunrise_at"] = None
+        logging.error("Unable to calculate sunrise.")
+        return False
+    surveillance.condition("solar", False, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+    with surveillance.lock:
+        surveillance.details["sunrise_at"] = int(sunrise.timestamp())
 
     return now.time() >= EARLIEST_TIME and now < sunrise
 
@@ -193,9 +211,9 @@ def send_early_morning_on_command(client):
             logging.info(f"Leaving strip already ON: {state_topic}")
             continue
 
-        client.publish(topic, payload)
+        publish_work(client, topic, payload, surveillance)
         logging.info(
-            f"Sent early-morning ON command to {topic}: "
+            f"Attempted early-morning ON command to {topic}: "
             f"Brightness={MORNING_BRIGHTNESS}, ColorTemp={MORNING_COLOR_TEMP}"
         )
 
@@ -205,15 +223,15 @@ def send_early_morning_on_command(client):
         tasmota_dimmer = _zigbee_to_tasmota_dimmer(MORNING_BRIGHTNESS)
         tasmota_ct = max(TASMOTA_CT_MIN, min(TASMOTA_CT_MAX, MORNING_COLOR_TEMP))
         tasmota_backlog = f"Dimmer {tasmota_dimmer}; CT {tasmota_ct}"
-        client.publish(TASMOTA_STRIP_BACKLOG_TOPIC, tasmota_backlog)
+        publish_work(client, TASMOTA_STRIP_BACKLOG_TOPIC, tasmota_backlog, surveillance)
         logging.info(
-            f"Sent early-morning ON command to {TASMOTA_STRIP_BACKLOG_TOPIC}: {tasmota_backlog}"
+            f"Attempted early-morning ON command to {TASMOTA_STRIP_BACKLOG_TOPIC}: {tasmota_backlog}"
         )
 
     if device_state.get(DIMMER_STATE_TOPIC) is not True:
-        client.publish(DIMMER_SET_TOPIC, str(MORNING_BRIGHTNESS))
+        publish_work(client, DIMMER_SET_TOPIC, str(MORNING_BRIGHTNESS), surveillance)
         logging.info(
-            f"Sent early-morning brightness command to {DIMMER_SET_TOPIC}: "
+            f"Attempted early-morning brightness command to {DIMMER_SET_TOPIC}: "
             f"Brightness={MORNING_BRIGHTNESS}"
         )
     else:
@@ -221,34 +239,34 @@ def send_early_morning_on_command(client):
 
     if device_state.get(GARDEN_LIGHTS_STATE_TOPIC) is not True:
         garden_payload = json.dumps({"state": "ON"})
-        client.publish(GARDEN_LIGHTS_SET_TOPIC, garden_payload, retain=False)
+        publish_work(client, GARDEN_LIGHTS_SET_TOPIC, garden_payload, surveillance, retain=False)
         logging.info(
-            f"Sent early-morning ON command to {GARDEN_LIGHTS_SET_TOPIC}: {garden_payload}"
+            f"Attempted early-morning ON command to {GARDEN_LIGHTS_SET_TOPIC}: {garden_payload}"
         )
     else:
         logging.info(f"Leaving GardenLights already ON: {GARDEN_LIGHTS_STATE_TOPIC}")
 
     if device_state.get(GARDEN_PATH_STATE_TOPIC) is not True:
         garden_path_payload = json.dumps({"state": "ON"})
-        client.publish(GARDEN_PATH_SET_TOPIC, garden_path_payload, retain=False)
+        publish_work(client, GARDEN_PATH_SET_TOPIC, garden_path_payload, surveillance, retain=False)
         logging.info(
-            f"Sent early-morning ON command to {GARDEN_PATH_SET_TOPIC}: {garden_path_payload}"
+            f"Attempted early-morning ON command to {GARDEN_PATH_SET_TOPIC}: {garden_path_payload}"
         )
     else:
         logging.info(f"Leaving gardenPath already ON: {GARDEN_PATH_STATE_TOPIC}")
 
     if device_state.get(BACKDOOR_LIGHT_STATE_TOPIC) is not True:
         backdoor_payload = json.dumps({"state": "ON", "brightness": 50})
-        client.publish(BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, retain=False)
+        publish_work(client, BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, surveillance, retain=False)
         logging.info(
-            f"Sent early-morning ON command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}"
+            f"Attempted early-morning ON command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}"
         )
     else:
         logging.info(f"Leaving BackDoor light already ON: {BACKDOOR_LIGHT_STATE_TOPIC}")
 
     if device_state.get(POWER1_STATE_TOPIC) is not True:
-        client.publish(POWER1_ON_TOPIC, "ON", retain=False)
-        logging.info(f"Sent early-morning ON command to {POWER1_ON_TOPIC}")
+        publish_work(client, POWER1_ON_TOPIC, "ON", surveillance, retain=False)
+        logging.info(f"Attempted early-morning ON command to {POWER1_ON_TOPIC}")
     else:
         logging.info(f"Leaving first Wyze plug outlet already ON: {POWER1_STATE_TOPIC}")
 
@@ -318,30 +336,30 @@ def on_message(client, userdata, msg):
 def _request_light_states(client):
     """Request current state from the devices that support a GET topic."""
     for topic in STRIP_GET_TOPICS:
-        client.publish(topic, json.dumps({"state": ""}))
-        logging.info(f"Requested state from {topic}")
+        publish_observed(client, topic, json.dumps({"state": ""}), surveillance)
+        logging.info(f"Attempted state request to {topic}")
 
-    client.publish(DIMMER_STATE_TOPIC, json.dumps({"state": ""}))
-    logging.info(f"Requested state from {DIMMER_STATE_TOPIC}")
+    publish_observed(client, DIMMER_STATE_TOPIC, json.dumps({"state": ""}), surveillance)
+    logging.info(f"Attempted state request to {DIMMER_STATE_TOPIC}")
 
-    client.publish(TASMOTA_STRIP_STATE_REQUEST_TOPIC, "")
-    logging.info(f"Requested state from {TASMOTA_STRIP_STATE_REQUEST_TOPIC}")
+    publish_observed(client, TASMOTA_STRIP_STATE_REQUEST_TOPIC, "", surveillance)
+    logging.info(f"Attempted state request to {TASMOTA_STRIP_STATE_REQUEST_TOPIC}")
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker.")
         for topic in PRESENCE_SENSOR_TOPICS:
-            client.subscribe(topic)
-            logging.info(f"Subscribed to {topic}")
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
 
         for topic in DEVICE_STATE_TOPICS:
-            client.subscribe(topic)
-            logging.info(f"Subscribed to {topic}")
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
 
         for topic in TASMOTA_STRIP_STATE_TOPICS:
-            client.subscribe(topic)
-            logging.info(f"Subscribed to {topic}")
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
 
         _request_light_states(client)
     else:
@@ -371,9 +389,10 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    surveillance_task = start_surveillance(client, surveillance)
     try:
         logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         client.loop_start()
         logging.info("Early morning automation script running. Press Ctrl+C to exit.")
         while True:
@@ -381,6 +400,7 @@ async def main():
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        await stop_surveillance(surveillance, surveillance_task)
         client.loop_stop()
         client.disconnect()
 

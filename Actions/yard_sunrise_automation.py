@@ -4,9 +4,6 @@
 # File renamed from wyzeParkingTree_sunrise_off.py to yard_sunrise_automation.py
 # to better describe the yard automation while preserving the original MQTT topics
 # and outlet behavior.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging
@@ -21,6 +18,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import Surveillance, publish_work, start_surveillance, stop_surveillance
 from paho.mqtt import client as mqtt_client
 
 try:
@@ -47,6 +45,8 @@ BACKDOOR_LIGHT_SET_TOPIC = "zigbee2mqtt/BackDoor/set"
 
 # Logging setup matches the kitchen automation style.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+surveillance = Surveillance("yard_sunrise_automation", "action")
+surveillance.details = {"accepted_commands": 0, "sunrise_at": None, "sunrise_triggered": False}
 
 sunrise_triggered = False
 missing_sun_config_logged = False
@@ -69,12 +69,14 @@ def _get_today_sunrise():
     global missing_sun_config_logged
 
     if Observer is None or sun is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
         if not missing_sun_config_logged:
             logging.error("astral is not installed. Install with: apt install python3-astral")
             missing_sun_config_logged = True
         return None
 
     if LATITUDE is None or LONGITUDE is None:
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
         if not missing_sun_config_logged:
             logging.error(
                 "Set LATITUDE and LONGITUDE in yard_sunrise_automation.py for sunrise checks."
@@ -83,25 +85,32 @@ def _get_today_sunrise():
         return None
 
     now = datetime.now().astimezone()
-    observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
-    return sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunrise"]
+    try:
+        observer = Observer(latitude=LATITUDE, longitude=LONGITUDE)
+        sunrise = sun(observer, date=now.date(), tzinfo=now.tzinfo)["sunrise"]
+    except (ValueError, TypeError, KeyError):
+        surveillance.condition("solar", True, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+        logging.error("Unable to calculate sunrise.")
+        return None
+    surveillance.condition("solar", False, "SOLAR_CONFIG_UNAVAILABLE", "SOLAR_CONFIG_RECOVERED", "Solar configuration")
+    return sunrise
 
 
 def send_sunrise_off_command(client):
     """Send OFF commands to both Wyze relays and selected Zigbee lights."""
     for topic in POWER_COMMAND_TOPICS:
-        client.publish(topic, "OFF", retain=False)
-        logging.info(f"Sent sunrise OFF command to {topic}")
+        publish_work(client, topic, "OFF", surveillance, retain=False)
+        logging.info(f"Attempted sunrise OFF command to {topic}")
 
     garden_payload = json.dumps({"state": "OFF"})
-    client.publish(GARDEN_LIGHTS_SET_TOPIC, garden_payload, retain=False)
-    logging.info(f"Sent sunrise OFF command to {GARDEN_LIGHTS_SET_TOPIC}: {garden_payload}")
-    client.publish(GARDEN_PATH_SET_TOPIC, garden_payload, retain=False)
-    logging.info(f"Sent sunrise OFF command to {GARDEN_PATH_SET_TOPIC}: {garden_payload}")
+    publish_work(client, GARDEN_LIGHTS_SET_TOPIC, garden_payload, surveillance, retain=False)
+    logging.info(f"Attempted sunrise OFF command to {GARDEN_LIGHTS_SET_TOPIC}: {garden_payload}")
+    publish_work(client, GARDEN_PATH_SET_TOPIC, garden_payload, surveillance, retain=False)
+    logging.info(f"Attempted sunrise OFF command to {GARDEN_PATH_SET_TOPIC}: {garden_payload}")
 
     backdoor_payload = json.dumps({"state": "OFF"})
-    client.publish(BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, retain=False)
-    logging.info(f"Sent sunrise OFF command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
+    publish_work(client, BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, surveillance, retain=False)
+    logging.info(f"Attempted sunrise OFF command to {BACKDOOR_LIGHT_SET_TOPIC}: {backdoor_payload}")
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
@@ -135,9 +144,10 @@ async def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    surveillance_task = start_surveillance(client, surveillance)
     try:
         logging.info(f"Connecting to MQTT broker at {MQTT_BROKER}...")
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         client.loop_start()
         logging.info("Yard sunrise automation script running. Press Ctrl+C to exit.")
         while True:
@@ -152,10 +162,16 @@ async def main():
                 elif now < sunrise and sunrise_triggered:
                     sunrise_triggered = False
 
+            with surveillance.lock:
+                surveillance.details.update(
+                    sunrise_at=int(sunrise.timestamp()) if sunrise is not None else None,
+                    sunrise_triggered=sunrise_triggered,
+                )
             await asyncio.sleep(30)
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        await stop_surveillance(surveillance, surveillance_task)
         client.loop_stop()
         client.disconnect()
 

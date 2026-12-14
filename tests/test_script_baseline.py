@@ -35,7 +35,7 @@ class ScriptInventoryTests(unittest.TestCase):
 
     def test_every_production_script_imports_and_has_an_entry_point(self):
         scripts = production_scripts()
-        self.assertEqual(len(scripts), 33)
+        self.assertEqual(len(scripts), 35)
         for path in scripts:
             with self.subTest(path=path.relative_to(ROOT)):
                 module = load_script(path)
@@ -80,6 +80,10 @@ class ScriptInventoryTests(unittest.TestCase):
                 temporary_script = temporary_root / relative_path
                 temporary_script.parent.mkdir(parents=True)
                 shutil.copyfile(source_path, temporary_script)
+                shutil.copyfile(
+                    ROOT / "automation_surveillance_support.py",
+                    temporary_root / "automation_surveillance_support.py",
+                )
                 credentials_file = temporary_root / "automation_credentials.py"
                 credentials_file.write_text(
                     "".join(
@@ -121,6 +125,7 @@ class ScriptInventoryTests(unittest.TestCase):
                     sys, "path", isolated_path
                 ):
                     sys.modules.pop("automation_credentials", None)
+                    sys.modules.pop("automation_surveillance_support", None)
                     sys.modules[module_name] = module
                     try:
                         spec.loader.exec_module(module)
@@ -130,6 +135,11 @@ class ScriptInventoryTests(unittest.TestCase):
                             credentials_file.resolve(),
                         )
                         self.assertEqual(module.ROOT_DIR, temporary_root.resolve())
+                        if relative_path.parent.name == "Actions":
+                            self.assertEqual(
+                                Path(sys.modules["automation_surveillance_support"].__file__).resolve(),
+                                (temporary_root / "automation_surveillance_support.py").resolve(),
+                            )
                     finally:
                         sys.modules.pop(module_name, None)
                         sys.modules.pop("automation_credentials", None)
@@ -351,7 +361,7 @@ class ActionBaselineTests(unittest.TestCase):
             asyncio.run(module.main())
 
         self.assertIn((api.fetch_clients, (module.SITE_ID,)), thread_calls)
-        client.connect.assert_called_once_with(module.MQTT_BROKER, module.MQTT_PORT)
+        client.connect_async.assert_called_once_with(module.MQTT_BROKER, module.MQTT_PORT)
         client.loop_start.assert_called_once_with()
         client.loop_stop.assert_called_once_with()
         client.disconnect.assert_called_once_with()

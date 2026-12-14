@@ -12,9 +12,6 @@ Required packages:
     pip install requests paho-mqtt
 """
 
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import asyncio
 import logging
 import socket
@@ -44,6 +41,9 @@ from automation_credentials import (
     OMADA_USERNAME,
 )
 from paho.mqtt import client as mqtt_client
+from automation_surveillance_support import (
+    Surveillance, publish_observed, start_surveillance, stop_surveillance,
+)
 
 # -----------------------------------------------------------------------------
 # Configuration
@@ -83,6 +83,8 @@ MQTT_CLIENT_ID_SUFFIX = "2947a1f3"
 # -----------------------------------------------------------------------------
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+surveillance = Surveillance("omada_presence_automation", "action")
+surveillance.details = {"successful_polls": 0}
 
 
 def generate_client_id() -> str:
@@ -370,8 +372,8 @@ def everyone_is_home(clients: List[dict]) -> bool:
 
 def publish_power1_off(client):
     """Allow the script to behave exactly like the midnight automation: just turn off outlet 1."""
-    client.publish(POWER1_OFF_TOPIC, "OFF", retain=False)
-    logging.info("Sent OFF command to %s (first outlet only)", POWER1_OFF_TOPIC)
+    publish_observed(client, POWER1_OFF_TOPIC, "OFF", surveillance, retain=False)
+    logging.info("Attempted OFF command to %s (first outlet only)", POWER1_OFF_TOPIC)
 
 
 async def main():
@@ -388,15 +390,23 @@ async def main():
     session = requests.Session()
     session.verify = False
 
+    surveillance_task = start_surveillance(mqtt_client_obj, surveillance)
     try:
         logging.info("Connecting to MQTT broker at %s:%s...", MQTT_BROKER, MQTT_PORT)
-        mqtt_client_obj.connect(MQTT_BROKER, MQTT_PORT)
+        mqtt_client_obj.connect_async(MQTT_BROKER, MQTT_PORT)
         mqtt_client_obj.loop_start()
 
-        await asyncio.to_thread(login_to_omada, session)
+        authenticated = False
         while True:
             try:
+                if not authenticated:
+                    await asyncio.to_thread(login_to_omada, session)
+                    authenticated = True
                 clients = await asyncio.to_thread(list_omada_clients, session)
+                surveillance.condition("controller", False, "CONTROLLER_REQUEST_FAILED", "CONTROLLER_RECOVERED", "Controller polling", category="controller")
+                with surveillance.lock:
+                    polls = surveillance.details.get("successful_polls", 0) + 1
+                    surveillance.record_success(successful_polls=polls)
                 if everyone_is_home(clients):
                     logging.info("All expected phones are home. Turning off the yard outlet 1.")
                     publish_power1_off(mqtt_client_obj)
@@ -406,11 +416,13 @@ async def main():
                     continue
                 logging.info("Not all expected phones are home. No action taken.")
             except Exception as exc:  # pragma: no cover - top-level resilience for controller issues.
+                surveillance.condition("controller", True, "CONTROLLER_REQUEST_FAILED", "CONTROLLER_RECOVERED", "Controller polling", category="controller")
                 logging.exception("Omada presence check failed: %s", exc)
             await asyncio.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
         logging.info("Shutting down Omada presence automation.")
     finally:
+        await stop_surveillance(surveillance, surveillance_task)
         mqtt_client_obj.loop_stop()
         mqtt_client_obj.disconnect()
         session.close()
