@@ -1,5 +1,8 @@
 # Monitors kitchen presence and light states over MQTT, dimming after vacancy
 # and restoring algorithm-dimmed lights after sustained occupancy.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import asyncio
 from concurrent.futures import CancelledError as FutureCancelledError
 import json

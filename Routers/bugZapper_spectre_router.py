@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # Routes bugZapperGhostly on/off commands to outlet 2 (POWER2) of the
 # wyzeParkingTree Tasmota Wyze Plug Outdoor.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket

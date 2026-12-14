@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # Routes basementGhostly virtual commands to the basement Zigbee light.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket

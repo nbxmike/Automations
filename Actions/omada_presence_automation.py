@@ -12,6 +12,9 @@ Required packages:
     pip install requests paho-mqtt
 """
 
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import asyncio
 import logging
 import socket

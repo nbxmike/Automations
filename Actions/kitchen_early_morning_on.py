@@ -1,6 +1,9 @@
 # Turns on the kitchen LED strips, Girier dimmer, and first Wyze plug outlet when
 # presence is detected between 05:00 local time and sunrise. The lights are set
 # to 350 mireds and brightness 200, matching the desired warm early-morning scene.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging

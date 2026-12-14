@@ -1,3 +1,6 @@
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import asyncio
 import ssl
 import json

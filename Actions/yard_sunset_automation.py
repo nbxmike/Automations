@@ -4,6 +4,9 @@
 # File renamed from wyzeParkingTree_sunset.py to yard_sunset_automation.py
 # to better describe the yard automation while preserving the original MQTT topics
 # and outlet behavior.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging

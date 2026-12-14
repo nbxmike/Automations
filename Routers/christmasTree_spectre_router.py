@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # Routes christmasTreeGhostly on/off commands to the ikea3_0d1b Zigbee2MQTT light.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket

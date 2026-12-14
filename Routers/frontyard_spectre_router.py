@@ -2,6 +2,9 @@
 # Routes frontyardGhostly virtual commands to both outlets of the wyzeFrontYard
 # Tasmota Wyze Plug Outdoor. The plug cannot dim, so brightness and color-temp
 # commands are treated as ON requests.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Passively record MQTT messages as daily, replay-friendly JSON Lines."""
-
+# This service is not expected to be monitored for surveillance
+# no_automation_surveillance
+# remove this section of comments and regenerate the list if that changes.
+# also add support for surveillance MQTT topics
 import argparse
 import base64
 import json

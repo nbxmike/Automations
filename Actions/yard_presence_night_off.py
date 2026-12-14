@@ -9,6 +9,9 @@
 #
 # After shutdown, if wyzeParkingTree and/or BackDoor is turned back ON while
 # conditions still match, the 10-minute timer is restarted.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import asyncio
 import json
 import logging

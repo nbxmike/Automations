@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 # Forwards outdoorGhostly commands to the yard virtual devices, not hardware.
+# This service is not yet monitored for surveillance
+#   no_automation_surveillance
+# As monitoring is added this comment must be removed.
 import logging
 import socket
 import sys
