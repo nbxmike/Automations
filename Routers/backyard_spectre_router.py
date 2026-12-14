@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 # Routes backyardGhostly virtual commands to the yard devices.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket
 import sys
+import threading
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -15,6 +13,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import RouterSurveillance
 from paho.mqtt import client as mqtt_client
 
 # --- Configuration ---
@@ -35,6 +34,19 @@ COLOR_TEMP_MAX = 500
 ALEXA_COLOR_TEMP_MAX = 454
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+
+
+class Surveillance(RouterSurveillance):
+    def __init__(self, clock=None, wall_clock=None):
+        super().__init__("backyard_spectre_router", clock, wall_clock)
+
+
+surveillance = Surveillance()
+
+
+def _publish_forward(client, topic, payload):
+    return surveillance.publish_forward(client, topic, payload)
+
 
 TOPIC_TO_KIND: Dict[str, str] = {}
 for virtual_name in BACKYARD_VIRTUAL_NAMES:
@@ -100,8 +112,8 @@ def _publish_lights_payload(client, topic: str, *, state: Optional[bool] = None,
     # For the yard devices, a direct OFF command should only turn off the first Wyze plug outlet.
     # Garden lights and BackDoor are not switched off here by the virtual device OFF action.
     if state is False:
-        client.publish(POWER1_OFF_TOPIC, "OFF")
-        logging.info("Forwarded %s -> %s payload=%s", "backyardGhostly off", POWER1_OFF_TOPIC, "OFF")
+        _publish_forward(client, POWER1_OFF_TOPIC, "OFF")
+        logging.info("Forwarding attempt %s -> %s payload=%s", "backyardGhostly off", POWER1_OFF_TOPIC, "OFF")
         return
 
     if state is not None:
@@ -121,8 +133,8 @@ def _publish_lights_payload(client, topic: str, *, state: Optional[bool] = None,
         return
 
     serialized = json.dumps(payload)
-    client.publish(topic, serialized)
-    logging.info("Forwarded %s -> %s payload=%s", "backyardGhostly", topic, serialized)
+    _publish_forward(client, topic, serialized)
+    logging.info("Forwarding attempt %s -> %s payload=%s", "backyardGhostly", topic, serialized)
 
 
 def _publish_to_physical_devices(
@@ -134,15 +146,15 @@ def _publish_to_physical_devices(
 ):
     # An OFF command only turns off the first Wyze outlet. The other devices stay as-is.
     if state is False:
-        client.publish(POWER1_OFF_TOPIC, "OFF")
-        logging.info("Forwarded %s -> %s payload=%s", source_topic, POWER1_OFF_TOPIC, "OFF")
+        _publish_forward(client, POWER1_OFF_TOPIC, "OFF")
+        logging.info("Forwarding attempt %s -> %s payload=%s", source_topic, POWER1_OFF_TOPIC, "OFF")
         return
 
     should_turn_on = state is True or brightness is not None or color_temp is not None
     if should_turn_on:
         for topic in POWER_COMMAND_TOPICS:
-            client.publish(topic, "ON")
-            logging.info("Forwarded %s -> %s payload=%s", source_topic, topic, "ON")
+            _publish_forward(client, topic, "ON")
+            logging.info("Forwarding attempt %s -> %s payload=%s", source_topic, topic, "ON")
 
         light_payload = {"state": "ON"}
         if brightness is not None:
@@ -153,13 +165,13 @@ def _publish_to_physical_devices(
 
         serialized = json.dumps(light_payload)
         for topic in (GARDEN_LIGHTS_SET_TOPIC, BACKDOOR_LIGHT_SET_TOPIC):
-            client.publish(topic, serialized)
-            logging.info("Forwarded %s -> %s payload=%s", source_topic, topic, serialized)
+            _publish_forward(client, topic, serialized)
+            logging.info("Forwarding attempt %s -> %s payload=%s", source_topic, topic, serialized)
 
         garden_path_payload = json.dumps({"state": "ON"})
-        client.publish(GARDEN_PATH_SET_TOPIC, garden_path_payload)
+        _publish_forward(client, GARDEN_PATH_SET_TOPIC, garden_path_payload)
         logging.info(
-            "Forwarded %s -> %s payload=%s",
+            "Forwarding attempt %s -> %s payload=%s",
             source_topic,
             GARDEN_PATH_SET_TOPIC,
             garden_path_payload,
@@ -222,6 +234,7 @@ def route_backyard_spectre_command(client, topic: str, payload: str):
     kind = TOPIC_TO_KIND.get(topic)
     if kind is None:
         return
+    surveillance.command_received(kind)
 
     if kind == "ha_set_json":
         _handle_ha_set_json(client, topic, payload)
@@ -265,6 +278,9 @@ def route_backyard_spectre_command(client, topic: str, payload: str):
 
 
 def on_message(client, userdata, msg):
+    if msg.topic in (surveillance.REQUEST_TOPIC, surveillance.ACK_TOPIC):
+        surveillance.message(client, msg)
+        return
     try:
         payload = msg.payload.decode(errors="replace").strip()
         route_backyard_spectre_command(client, msg.topic, payload)
@@ -274,15 +290,29 @@ def on_message(client, userdata, msg):
 
 def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
+        surveillance.connection_succeeded()
         logging.info("Connected to MQTT broker for backyardGhostly router.")
         for topic in sorted(TOPIC_TO_KIND):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
+        surveillance.subscribe(client, surveillance.REQUEST_TOPIC, qos=1)
+        surveillance.subscribe(client, surveillance.ACK_TOPIC, qos=1)
     else:
+        surveillance.connection_failed()
         logging.error("Failed to connect to MQTT broker. rc=%s", rc)
 
 
+def on_connect_fail(client, userdata):
+    surveillance.connection_failed()
+    logging.warning("MQTT connection failed; retrying.")
+
+
+def on_subscribe(client, userdata, mid, reason_codes, properties=None):
+    surveillance.subscribed(mid, reason_codes)
+
+
 def on_disconnect(client, userdata, flags, rc, properties=None):
+    surveillance.disconnected(rc != 0)
     if rc != 0:
         logging.warning("Unexpected MQTT disconnect (rc=%s). Reconnecting...", rc)
     else:
@@ -298,16 +328,30 @@ def main():
     client.reconnect_delay_set(min_delay=1, max_delay=30)
     client.on_message = on_message
     client.on_connect = on_connect
+    client.on_connect_fail = on_connect_fail
+    client.on_subscribe = on_subscribe
     client.on_disconnect = on_disconnect
 
+    stop_retries = threading.Event()
+
+    def retry_responses():
+        while not stop_retries.wait(1):
+            surveillance.tick(client)
+
+    retry_thread = threading.Thread(target=retry_responses, name="surveillance-retry")
+    retry_thread.start()
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         logging.info("Backyard spectre MQTT router running. Press Ctrl+C to exit.")
-        client.loop_forever()
+        client.loop_forever(retry_first_connection=True)
     except KeyboardInterrupt:
         logging.info("Shutting down backyard spectre router...")
     finally:
+        with surveillance.lock:
+            surveillance.stopping = True
+        stop_retries.set()
+        retry_thread.join()
         client.disconnect()
 
 

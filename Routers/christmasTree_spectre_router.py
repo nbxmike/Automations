@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 # Routes christmasTreeGhostly on/off commands to the ikea3_0d1b Zigbee2MQTT light.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket
@@ -15,12 +12,15 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import RouterSurveillance, start_router_surveillance, stop_router_surveillance
 from paho.mqtt import client as mqtt_client
 
 VIRTUAL_NAME = "christmasTreeGhostly"
 ZIGBEE2MQTT_SET_TOPIC = "zigbee2mqtt/ikea3_0d1b/set"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+
+surveillance = RouterSurveillance("christmasTree_spectre_router")
 
 TOPIC_TO_KIND: Dict[str, str] = {
     f"lights/{VIRTUAL_NAME}/set": "ha_set_json",
@@ -52,9 +52,9 @@ def _normalize_bool(value):
 
 def _publish_state(client, source_topic: str, state: bool):
     payload = json.dumps({"state": "ON" if state else "OFF"})
-    client.publish(ZIGBEE2MQTT_SET_TOPIC, payload)
+    surveillance.publish_forward(client, ZIGBEE2MQTT_SET_TOPIC, payload)
     logging.info(
-        "Forwarded %s -> %s payload=%s",
+        "Forwarding attempt %s -> %s payload=%s",
         source_topic,
         ZIGBEE2MQTT_SET_TOPIC,
         payload,
@@ -65,6 +65,7 @@ def route_christmas_tree_spectre_command(client, topic: str, payload: str):
     kind = TOPIC_TO_KIND.get(topic)
     if kind is None:
         return
+    surveillance.command_received(kind)
 
     if kind == "ha_set_json":
         try:
@@ -98,8 +99,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker for %s router.", VIRTUAL_NAME)
         for topic in sorted(TOPIC_TO_KIND):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error("Failed to connect to MQTT broker for %s router. rc=%s", VIRTUAL_NAME, rc)
 
@@ -125,14 +126,16 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    retry_state = start_router_surveillance(client, surveillance)
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         logging.info("Christmas tree spectre MQTT router running. Press Ctrl+C to exit.")
-        client.loop_forever()
+        client.loop_forever(retry_first_connection=True)
     except KeyboardInterrupt:
         logging.info("Shutting down Christmas tree spectre router...")
     finally:
+        stop_router_surveillance(surveillance, retry_state)
         client.disconnect()
 
 

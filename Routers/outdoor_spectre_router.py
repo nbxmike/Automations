@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 # Forwards outdoorGhostly commands to the yard virtual devices, not hardware.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import logging
 import socket
 import sys
@@ -13,6 +10,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import RouterSurveillance, start_router_surveillance, stop_router_surveillance
 from paho.mqtt import client as mqtt_client
 
 OUTDOOR_VIRTUAL_NAME = "outdoorGhostly"
@@ -37,6 +35,17 @@ TOPIC_TO_DESTINATIONS[f"lights/{OUTDOOR_VIRTUAL_NAME}/set"] = tuple(
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 
+surveillance = RouterSurveillance("outdoor_spectre_router")
+
+COMMAND_KINDS = {
+    "POWER": "power_text",
+    "SET": "power_text",
+    "brightness": "brightness",
+    "brightnessWithOnOff": "brightness_on",
+    "colorTemp": "color_temp",
+    "colorTempWithOnOff": "color_temp_on",
+}
+
 # Static per implementation for readable, consistent logs.
 MQTT_CLIENT_ID_SUFFIX = "c03a71e8"
 
@@ -48,8 +57,13 @@ def generate_client_id():
 
 def route_outdoor_spectre_command(client, topic: str, payload: bytes):
     """Preserve the command format and leave conversions to the yard routers."""
-    for destination in TOPIC_TO_DESTINATIONS.get(topic, ()):
-        result = client.publish(destination, payload, retain=False)
+    destinations = TOPIC_TO_DESTINATIONS.get(topic)
+    if destinations is None:
+        return
+    kind = "ha_set_json" if topic.startswith("lights/") else COMMAND_KINDS[topic.rsplit("/", 1)[-1]]
+    surveillance.command_received(kind)
+    for destination in destinations:
+        result = surveillance.publish_forward(client, destination, payload, retain=False)
         if result.rc != mqtt_client.MQTT_ERR_SUCCESS:
             logging.error(
                 "Failed to forward %s -> %s (rc=%s)",
@@ -72,8 +86,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker for outdoorGhostly router.")
         for topic in sorted(TOPIC_TO_DESTINATIONS):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error("Failed to connect to MQTT broker. rc=%s", rc)
 
@@ -97,14 +111,16 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    retry_state = start_router_surveillance(client, surveillance)
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         logging.info("Outdoor spectre MQTT router running. Press Ctrl+C to exit.")
-        client.loop_forever()
+        client.loop_forever(retry_first_connection=True)
     except KeyboardInterrupt:
         logging.info("Shutting down outdoor spectre router...")
     finally:
+        stop_router_surveillance(surveillance, retry_state)
         client.disconnect()
 
 

@@ -261,6 +261,147 @@ def publish_observed(client, topic, payload, surveillance, **kwargs):
     return result
 
 
+class SpectreSurveillance(Surveillance):
+    def __init__(self, service, state_snapshot, clock=None, wall_clock=None):
+        super().__init__(service, "spectre", clock, wall_clock)
+        self.state_snapshot = state_snapshot
+        self.details = {
+            **state_snapshot(),
+            "received_commands": 0,
+            "last_command_at": None,
+            "last_command_kind": None,
+            "discovery_accepted": None,
+            "successful_state_publications": 0,
+        }
+
+    def update_state(self):
+        with self.lock:
+            self.details.update(self.state_snapshot())
+
+    def command_received(self, kind):
+        with self.lock:
+            self.details["received_commands"] += 1
+            self.details["last_command_at"] = int(self.wall_clock())
+            self.details["last_command_kind"] = kind
+
+    def state_published(self):
+        with self.lock:
+            self.last_success_at = int(self.wall_clock())
+            self.details["successful_state_publications"] += 1
+
+    def publish_discovery(self, client, topic, payload):
+        with self.lock:
+            try:
+                result = publish_observed(client, topic, payload, self, retain=True)
+            except (OSError, RuntimeError):
+                self.details["discovery_accepted"] = False
+                raise
+            self.details["discovery_accepted"] = result.rc == 0
+            return result
+
+
+class RouterSurveillance(Surveillance):
+    def __init__(self, service, clock=None, wall_clock=None):
+        super().__init__(service, "router", clock, wall_clock)
+        self.details = {
+            "received_commands": 0,
+            "last_command_at": None,
+            "last_command_kind": None,
+            "accepted_forwards": 0,
+            "failed_forwards": 0,
+            "last_forward_at": None,
+            "last_forward_target": None,
+            "last_forward_accepted": None,
+        }
+
+    def command_received(self, kind):
+        with self.lock:
+            self.details["received_commands"] += 1
+            self.details["last_command_at"] = int(self.wall_clock())
+            self.details["last_command_kind"] = kind
+
+    def forward_result(self, topic, accepted):
+        with self.lock:
+            now = int(self.wall_clock())
+            self.details["last_forward_at"] = now
+            self.details["last_forward_target"] = topic
+            self.details["last_forward_accepted"] = accepted
+            key = "accepted_forwards" if accepted else "failed_forwards"
+            self.details[key] += 1
+            if accepted:
+                self.last_success_at = now
+
+    def publish_forward(self, client, topic, payload, **kwargs):
+        with self.lock:
+            try:
+                result = publish_observed(client, topic, payload, self, **kwargs)
+            except (OSError, RuntimeError):
+                self.forward_result(topic, False)
+                raise
+            self.forward_result(topic, result.rc == 0)
+            return result
+
+
+def start_sync_surveillance(client, surveillance):
+    original_connect = client.on_connect
+    original_disconnect = client.on_disconnect
+    original_message = client.on_message
+
+    def on_connect(c, userdata, flags, reason, properties=None):
+        if reason == 0:
+            surveillance.connection_succeeded()
+        else:
+            surveillance.connection_failed()
+        original_connect(c, userdata, flags, reason, properties)
+        if reason == 0:
+            surveillance.subscribe(c, surveillance.REQUEST_TOPIC, qos=1)
+            surveillance.subscribe(c, surveillance.ACK_TOPIC, qos=1)
+
+    def on_disconnect(c, userdata, flags, reason, properties=None):
+        surveillance.disconnected(reason != 0)
+        original_disconnect(c, userdata, flags, reason, properties)
+
+    def on_message(c, userdata, message):
+        if message.topic in (surveillance.REQUEST_TOPIC, surveillance.ACK_TOPIC):
+            surveillance.message(c, message)
+        else:
+            original_message(c, userdata, message)
+
+    def on_subscribe(c, userdata, mid, reasons, properties=None):
+        surveillance.subscribed(mid, reasons)
+
+    def on_connect_fail(c, userdata):
+        surveillance.connection_failed()
+        logging.warning("MQTT connection failed; retrying.")
+
+    stop_retries = threading.Event()
+
+    def retry_responses():
+        while not stop_retries.wait(1):
+            surveillance.tick(client)
+
+    client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
+    client.on_message = on_message
+    client.on_subscribe = on_subscribe
+    client.on_connect_fail = on_connect_fail
+    retry_thread = threading.Thread(target=retry_responses, name="surveillance-retry")
+    retry_thread.start()
+    return stop_retries, retry_thread
+
+
+def stop_sync_surveillance(surveillance, retry_state):
+    with surveillance.lock:
+        surveillance.stopping = True
+    stop_retries, retry_thread = retry_state
+    stop_retries.set()
+    retry_thread.join()
+
+
+start_router_surveillance = start_sync_surveillance
+stop_router_surveillance = stop_sync_surveillance
+
+
 def publish_work(client, topic, payload, surveillance, **kwargs):
     result = publish_observed(client, topic, payload, surveillance, **kwargs)
     if result.rc == 0:

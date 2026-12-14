@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 # Routes virtual kitchenGhostly commands to physical kitchen light controllers.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket
@@ -15,6 +12,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import RouterSurveillance, start_router_surveillance, stop_router_surveillance
 from paho.mqtt import client as mqtt_client
 
 # --- Configuration ---
@@ -34,6 +32,8 @@ COLOR_TEMP_MAX = 500
 ALEXA_COLOR_TEMP_MAX = 454
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+
+surveillance = RouterSurveillance("kitchen_spectre_router")
 
 TOPIC_TO_KIND: Dict[str, str] = {}
 for virtual_name in KITCHEN_VIRTUAL_NAMES:
@@ -150,15 +150,15 @@ def _publish_to_physical_devices(
         strip_payload["transition"] = TRANSITION_SECONDS
         strip_json = json.dumps(strip_payload)
         for topic in STRIP_TOPICS:
-            client.publish(topic, strip_json)
-            logging.info("Forwarded %s -> %s payload=%s", source_topic, topic, strip_json)
+            surveillance.publish_forward(client, topic, strip_json)
+            logging.info("Forwarding attempt %s -> %s payload=%s", source_topic, topic, strip_json)
 
         tasmota_backlog = _build_tasmota_backlog(
             state, brightness, color_temp, TRANSITION_SECONDS
         )
-        client.publish(TASMOTA_STRIP_BACKLOG_TOPIC, tasmota_backlog)
+        surveillance.publish_forward(client, TASMOTA_STRIP_BACKLOG_TOPIC, tasmota_backlog)
         logging.info(
-            "Forwarded %s -> %s payload=%s",
+            "Forwarding attempt %s -> %s payload=%s",
             source_topic,
             TASMOTA_STRIP_BACKLOG_TOPIC,
             tasmota_backlog,
@@ -167,9 +167,9 @@ def _publish_to_physical_devices(
     if dimmer_payload:
         dimmer_payload["transition"] = TRANSITION_SECONDS
         dimmer_json = json.dumps(dimmer_payload)
-        client.publish(DIMMER_SET_TOPIC, dimmer_json)
+        surveillance.publish_forward(client, DIMMER_SET_TOPIC, dimmer_json)
         logging.info(
-            "Forwarded %s -> %s payload=%s",
+            "Forwarding attempt %s -> %s payload=%s",
             source_topic,
             DIMMER_SET_TOPIC,
             dimmer_json,
@@ -233,6 +233,7 @@ def on_message(client, userdata, msg):
         kind = TOPIC_TO_KIND.get(msg.topic)
         if kind is None:
             return
+        surveillance.command_received(kind)
 
         if kind == "ha_set_json":
             _handle_ha_set_json(client, msg.topic, payload)
@@ -281,8 +282,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("MQTT connected.")
         for topic in sorted(TOPIC_TO_KIND.keys()):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error("MQTT connect failed. rc=%s", rc)
 
@@ -309,15 +310,17 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    retry_state = start_router_surveillance(client, surveillance)
     logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         logging.info("Kitchen spectre router running. Press Ctrl+C to exit.")
-        client.loop_forever()
+        client.loop_forever(retry_first_connection=True)
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        stop_router_surveillance(surveillance, retry_state)
         client.disconnect()
 
 

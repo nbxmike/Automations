@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 # Routes basementGhostly virtual commands to the basement Zigbee light.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket
@@ -15,6 +12,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import RouterSurveillance, start_router_surveillance, stop_router_surveillance
 from paho.mqtt import client as mqtt_client
 
 VIRTUAL_NAMES = ("basementGhostly",)
@@ -25,6 +23,8 @@ COLOR_TEMP_MIN = 153
 COLOR_TEMP_MAX = 454
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+
+surveillance = RouterSurveillance("basement_spectre_router")
 
 TOPIC_TO_KIND: Dict[str, str] = {}
 for virtual_name in VIRTUAL_NAMES:
@@ -92,8 +92,8 @@ def _publish_to_light(
         return
 
     serialized = json.dumps(payload)
-    client.publish(LIGHT_SET_TOPIC, serialized)
-    logging.info("Forwarded %s -> %s payload=%s", source_topic, LIGHT_SET_TOPIC, serialized)
+    surveillance.publish_forward(client, LIGHT_SET_TOPIC, serialized)
+    logging.info("Forwarding attempt %s -> %s payload=%s", source_topic, LIGHT_SET_TOPIC, serialized)
 
 
 def _handle_ha_set_json(client, topic: str, payload: str):
@@ -151,6 +151,7 @@ def on_message(client, userdata, msg):
         kind = TOPIC_TO_KIND.get(msg.topic)
         if kind is None:
             return
+        surveillance.command_received(kind)
 
         if kind == "ha_set_json":
             _handle_ha_set_json(client, msg.topic, payload)
@@ -198,8 +199,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("MQTT connected.")
         for topic in sorted(TOPIC_TO_KIND):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error("MQTT connect failed. rc=%s", rc)
 
@@ -224,15 +225,17 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    retry_state = start_router_surveillance(client, surveillance)
     logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         logging.info("Basement spectre router running. Press Ctrl+C to exit.")
-        client.loop_forever()
+        client.loop_forever(retry_first_connection=True)
     except KeyboardInterrupt:
         logging.info("Shutting down...")
     finally:
+        stop_router_surveillance(surveillance, retry_state)
         client.disconnect()
 
 

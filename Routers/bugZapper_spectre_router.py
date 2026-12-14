@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 # Routes bugZapperGhostly on/off commands to outlet 2 (POWER2) of the
 # wyzeParkingTree Tasmota Wyze Plug Outdoor.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import json
 import logging
 import socket
@@ -16,6 +13,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
+from automation_surveillance_support import RouterSurveillance, start_router_surveillance, stop_router_surveillance
 from paho.mqtt import client as mqtt_client
 
 # --- Configuration ---
@@ -23,6 +21,8 @@ BUG_ZAPPER_VIRTUAL_NAMES = ("bugZapperGhostly",)
 POWER2_COMMAND_TOPIC = "cmnd/wyzeParkingTree/POWER2"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
+
+surveillance = RouterSurveillance("bugZapper_spectre_router")
 
 TOPIC_TO_KIND: Dict[str, str] = {}
 for virtual_name in BUG_ZAPPER_VIRTUAL_NAMES:
@@ -58,8 +58,8 @@ def _normalize_bool(value):
 
 def _publish_power(client, source_topic: str, state: bool):
     payload = "ON" if state else "OFF"
-    client.publish(POWER2_COMMAND_TOPIC, payload)
-    logging.info("Forwarded %s -> %s payload=%s", source_topic, POWER2_COMMAND_TOPIC, payload)
+    surveillance.publish_forward(client, POWER2_COMMAND_TOPIC, payload)
+    logging.info("Forwarding attempt %s -> %s payload=%s", source_topic, POWER2_COMMAND_TOPIC, payload)
 
 
 def route_bug_zapper_spectre_command(client, topic: str, payload: str):
@@ -67,6 +67,7 @@ def route_bug_zapper_spectre_command(client, topic: str, payload: str):
     kind = TOPIC_TO_KIND.get(topic)
     if kind is None:
         return
+    surveillance.command_received(kind)
 
     if kind == "ha_set_json":
         try:
@@ -100,8 +101,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker for bugZapperGhostly router.")
         for topic in sorted(TOPIC_TO_KIND):
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
     else:
         logging.error("Failed to connect to MQTT broker. rc=%s", rc)
 
@@ -124,14 +125,16 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
+    retry_state = start_router_surveillance(client, surveillance)
     try:
         logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-        client.connect(MQTT_BROKER, MQTT_PORT)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
         logging.info("Bug zapper spectre MQTT router running. Press Ctrl+C to exit.")
-        client.loop_forever()
+        client.loop_forever(retry_first_connection=True)
     except KeyboardInterrupt:
         logging.info("Shutting down bug zapper spectre router...")
     finally:
+        stop_router_surveillance(surveillance, retry_state)
         client.disconnect()
 
 

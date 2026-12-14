@@ -135,11 +135,10 @@ class ScriptInventoryTests(unittest.TestCase):
                             credentials_file.resolve(),
                         )
                         self.assertEqual(module.ROOT_DIR, temporary_root.resolve())
-                        if relative_path.parent.name == "Actions":
-                            self.assertEqual(
-                                Path(sys.modules["automation_surveillance_support"].__file__).resolve(),
-                                (temporary_root / "automation_surveillance_support.py").resolve(),
-                            )
+                        self.assertEqual(
+                            Path(sys.modules["automation_surveillance_support"].__file__).resolve(),
+                            (temporary_root / "automation_surveillance_support.py").resolve(),
+                        )
                     finally:
                         sys.modules.pop(module_name, None)
                         sys.modules.pop("automation_credentials", None)
@@ -201,10 +200,10 @@ class RouterBaselineTests(unittest.TestCase):
                 module.mqtt_client, "Client", return_value=client, create=True
             ):
                 module.main()
-                client.connect.assert_called_once_with(
+                client.connect_async.assert_called_once_with(
                     module.MQTT_BROKER, module.MQTT_PORT
                 )
-                client.loop_forever.assert_called_once_with()
+                client.loop_forever.assert_called_once_with(retry_first_connection=True)
                 client.loop_start.assert_not_called()
                 client.disconnect.assert_called_once_with()
 

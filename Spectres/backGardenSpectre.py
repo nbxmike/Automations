@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 # Emulates a dimmable tunable-white Home Assistant light.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import json
 import logging
 import signal
@@ -17,6 +14,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PASS, MQTT_PORT, MQTT_USER
+from automation_surveillance_support import SpectreSurveillance
+from automation_surveillance_support import publish_observed, start_sync_surveillance, stop_sync_surveillance
 from paho.mqtt import client as mqtt_client
 
 DEVICE_NAME = "backGardenGhostly"
@@ -44,6 +43,36 @@ device_state = False
 device_brightness = 127
 device_color_temp = COLOR_TEMP_MAX
 manual_trigger_timers = {}
+
+COMMAND_KINDS = {
+    POWER_TOPIC: "power_text",
+    SET_TOPIC: "power_text",
+    BRIGHTNESS_TOPIC: "brightness",
+    BRIGHTNESS_WITH_ONOFF_TOPIC: "brightness_on",
+    COLOR_TEMP_TOPIC: "color_temp",
+    COLOR_TEMP_WITH_ONOFF_TOPIC: "color_temp_on",
+    HA_COMMAND_TOPIC: "ha_set_json",
+}
+
+
+class Surveillance(SpectreSurveillance):
+    def __init__(self, clock=None, wall_clock=None):
+        super().__init__(
+            Path(__file__).stem,
+            lambda: {
+                "state": "ON" if device_state else "OFF",
+                "brightness": device_brightness,
+                "color_temp": device_color_temp,
+            },
+            clock, wall_clock,
+        )
+
+
+surveillance = Surveillance()
+
+
+def _publish_observed(client, topic, payload, **kwargs):
+    return publish_observed(client, topic, payload, surveillance, **kwargs)
 
 
 def _normalize_bool(value):
@@ -73,15 +102,22 @@ def _get_state():
 
 
 def _publish_state(client):
-    state = _get_state()
-    state_value = state["state"]
-    client.publish(f"stat/{DEVICE_NAME}/POWER", state_value, retain=True)
-    client.publish(f"stat/{DEVICE_NAME}/brightness", str(device_brightness), retain=True)
-    client.publish(f"stat/{DEVICE_NAME}/colorTemp", str(device_color_temp), retain=True)
-
-    client.publish(HA_STATE_TOPIC, json.dumps(state), retain=True)
-    logging.info("Published %s state=%s brightness=%s color_temp=%s", DEVICE_NAME, state_value, device_brightness, device_color_temp)
-    return state
+    with surveillance.lock:
+        state = _get_state()
+        surveillance.update_state()
+        state_value = state["state"]
+        results = [
+            _publish_observed(client, f"stat/{DEVICE_NAME}/POWER", state_value, retain=True),
+            _publish_observed(client, f"stat/{DEVICE_NAME}/brightness", str(device_brightness), retain=True),
+            _publish_observed(client, f"stat/{DEVICE_NAME}/colorTemp", str(device_color_temp), retain=True),
+            _publish_observed(client, HA_STATE_TOPIC, json.dumps(state), retain=True),
+        ]
+        if all(result.rc == 0 for result in results):
+            surveillance.state_published()
+            logging.info("Published %s state=%s brightness=%s color_temp=%s", DEVICE_NAME, state_value, device_brightness, device_color_temp)
+        else:
+            logging.error("Unable to publish all %s state messages", DEVICE_NAME)
+        return state
 
 
 def _publish_discovery(client):
@@ -101,22 +137,24 @@ def _publish_discovery(client):
             "manufacturer": "Custom",
         },
     }
-    client.publish(HA_DISCOVERY_TOPIC, json.dumps(discovery_payload), retain=True)
-    logging.info("Published discovery for %s to %s", DEVICE_NAME, HA_DISCOVERY_TOPIC)
+    result = surveillance.publish_discovery(client, HA_DISCOVERY_TOPIC, json.dumps(discovery_payload))
+    if result.rc == 0:
+        logging.info("Published discovery for %s to %s", DEVICE_NAME, HA_DISCOVERY_TOPIC)
 
 
 def _set_state(client, new_state):
     global device_state
-    device_state = bool(new_state)
-    _publish_state(client)
+    with surveillance.lock:
+        device_state = bool(new_state)
+        _publish_state(client)
 
 
 def _clear_manual_trigger(client, topic):
     timer = manual_trigger_timers.pop(topic, None)
     if timer is not None:
         timer.cancel()
-    client.publish(topic, "OFF", retain=True)
-    logging.info("Cleared %s manual flag: %s", DEVICE_NAME, topic)
+    if _publish_observed(client, topic, "OFF", retain=True).rc == 0:
+        logging.info("Cleared %s manual flag: %s", DEVICE_NAME, topic)
 
 
 def _signal_manual_trigger(client, topic):
@@ -124,7 +162,7 @@ def _signal_manual_trigger(client, topic):
     if existing_timer is not None:
         existing_timer.cancel()
 
-    client.publish(topic, "ON", retain=True)
+    _publish_observed(client, topic, "ON", retain=True)
     manual_trigger_timers[topic] = threading.Timer(
         MANUAL_TRIGGER_CLEAR_SECONDS,
         _clear_manual_trigger,
@@ -214,7 +252,7 @@ def _handle_json_command(client, payload):
     _publish_state(client)
 
 
-def on_message(client, userdata, msg):
+def _handle_message(client, userdata, msg):
     global device_state
     try:
         payload = msg.payload.decode(errors="replace").strip()
@@ -243,6 +281,18 @@ def on_message(client, userdata, msg):
         logging.exception("Unhandled error in MQTT message handler for %s.", DEVICE_NAME)
 
 
+def on_message(client, userdata, msg):
+    kind = COMMAND_KINDS.get(msg.topic)
+    if kind is None:
+        return
+    with surveillance.lock:
+        surveillance.command_received(kind)
+        try:
+            _handle_message(client, userdata, msg)
+        finally:
+            surveillance.update_state()
+
+
 def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker for %s.", DEVICE_NAME)
@@ -255,13 +305,13 @@ def on_connect(client, userdata, flags, rc, properties=None):
             COLOR_TEMP_WITH_ONOFF_TOPIC,
             HA_COMMAND_TOPIC,
         ]:
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
         _publish_discovery(client)
         _set_state(client, False)
-        client.publish(POWER_MANUAL_TOPIC, "OFF", retain=True)
-        client.publish(BRIGHTNESS_MANUAL_TOPIC, "OFF", retain=True)
-        client.publish(COLOR_TEMP_MANUAL_TOPIC, "OFF", retain=True)
+        _publish_observed(client, POWER_MANUAL_TOPIC, "OFF", retain=True)
+        _publish_observed(client, BRIGHTNESS_MANUAL_TOPIC, "OFF", retain=True)
+        _publish_observed(client, COLOR_TEMP_MANUAL_TOPIC, "OFF", retain=True)
     else:
         logging.error("Failed to connect to MQTT broker for %s. rc=%s", DEVICE_NAME, rc)
 
@@ -293,17 +343,18 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
-    logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-    client.connect(MQTT_BROKER, MQTT_PORT)
-    logging.info("Virtual device service running for %s.", DEVICE_NAME)
-
+    retry_state = start_sync_surveillance(client, surveillance)
     try:
-        client.loop_forever()
+        logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
+        logging.info("Virtual device service running for %s.", DEVICE_NAME)
+        client.loop_forever(retry_first_connection=True)
     except SystemExit:
         pass
     except KeyboardInterrupt:
         logging.info("Shutting down %s...", DEVICE_NAME)
     finally:
+        stop_sync_surveillance(surveillance, retry_state)
         client.disconnect()
 
 

@@ -103,6 +103,28 @@ The two Omada Actions report `successful_polls` and the last successful
 controller-poll time, plus controller failure/recovery events; surveillance
 does not include individual presence, phone names, or device identifiers.
 
+All Routers also import the shared support file. Their `details` report received
+command count, most recent command time and kind, accepted and failed forwarding
+counts, and the most recent forwarding time, target and local acceptance result.
+`last_success_at` is the latest locally accepted forward. A command count
+includes invalid commands on a recognized topic; accepted forwards do not
+confirm device delivery. The outdoor router forwards to virtual yard routers,
+not directly to devices. Routers retry initial broker failures. Deploy the
+updated helper and routers, restart the routers, regenerate the list as `pi`,
+enable desired entries, and restart the monitor.
+
+All Spectres report their virtual ON/OFF state; dimmable Spectres also report
+brightness and color temperature. Their details include received-command count,
+most recent command time and kind, the most recent discovery publish's local
+acceptance, and the number of complete state publications accepted locally.
+`last_success_at` is the latest such state publication, including the initial
+publication on connection. A publication counts only if all state messages
+are accepted locally: four for dimmable Spectres and three for on/off Spectres.
+Received commands include invalid commands on a recognized topic. These are
+virtual settings, not physical-device confirmations. Spectres retry initial
+broker failures. Deploy the updated helper and Spectres, restart the services,
+regenerate the list as `pi`, enable desired entries, and restart the monitor.
+
 ## Offline regression tests
 
 Run the Python regression suite before and after changing automation scripts:

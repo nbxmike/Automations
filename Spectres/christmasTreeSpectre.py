@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 # Emulates a Home Assistant on/off light.
-# This service is not yet monitored for surveillance
-#   no_automation_surveillance
-# As monitoring is added this comment must be removed.
 import json
 import logging
 import signal
@@ -16,6 +13,8 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from automation_credentials import MQTT_BROKER, MQTT_PASS, MQTT_PORT, MQTT_USER
+from automation_surveillance_support import SpectreSurveillance
+from automation_surveillance_support import publish_observed, start_sync_surveillance, stop_sync_surveillance
 from paho.mqtt import client as mqtt_client
 
 DEVICE_NAME = "christmasTreeGhostly"
@@ -28,6 +27,28 @@ SET_TOPIC = f"cmnd/{DEVICE_NAME}/SET"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 
 device_state = False
+
+COMMAND_KINDS = {
+    POWER_TOPIC: "power_text",
+    SET_TOPIC: "power_text",
+    HA_COMMAND_TOPIC: "ha_set_json",
+}
+
+
+class Surveillance(SpectreSurveillance):
+    def __init__(self, clock=None, wall_clock=None):
+        super().__init__(
+            Path(__file__).stem,
+            lambda: {"state": "ON" if device_state else "OFF"},
+            clock, wall_clock,
+        )
+
+
+surveillance = Surveillance()
+
+
+def _publish_observed(client, topic, payload, **kwargs):
+    return publish_observed(client, topic, payload, surveillance, **kwargs)
 
 
 def _normalize_bool(value):
@@ -45,16 +66,22 @@ def _normalize_bool(value):
 
 
 def _publish_state(client):
-    state_value = "ON" if device_state else "OFF"
-    client.publish(f"stat/{DEVICE_NAME}/POWER", state_value, retain=True)
-    payload = {
-        "device": DEVICE_NAME,
-        "state": state_value,
-        "time_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-    }
-    client.publish(f"stat/{DEVICE_NAME}/STATE", json.dumps(payload), retain=True)
-    client.publish(HA_STATE_TOPIC, json.dumps({"state": state_value}), retain=True)
-    logging.info("Published %s state=%s", DEVICE_NAME, state_value)
+    with surveillance.lock:
+        state_value = "ON" if device_state else "OFF"
+        surveillance.update_state()
+        results = [_publish_observed(client, f"stat/{DEVICE_NAME}/POWER", state_value, retain=True)]
+        payload = {
+            "device": DEVICE_NAME,
+            "state": state_value,
+            "time_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        results.append(_publish_observed(client, f"stat/{DEVICE_NAME}/STATE", json.dumps(payload), retain=True))
+        results.append(_publish_observed(client, HA_STATE_TOPIC, json.dumps({"state": state_value}), retain=True))
+        if all(result.rc == 0 for result in results):
+            surveillance.state_published()
+            logging.info("Published %s state=%s", DEVICE_NAME, state_value)
+        else:
+            logging.error("Unable to publish all %s state messages", DEVICE_NAME)
 
 
 def _publish_discovery(client):
@@ -70,14 +97,16 @@ def _publish_discovery(client):
             "manufacturer": "Custom",
         },
     }
-    client.publish(HA_DISCOVERY_TOPIC, json.dumps(discovery_payload), retain=True)
-    logging.info("Published discovery for %s to %s", DEVICE_NAME, HA_DISCOVERY_TOPIC)
+    result = surveillance.publish_discovery(client, HA_DISCOVERY_TOPIC, json.dumps(discovery_payload))
+    if result.rc == 0:
+        logging.info("Published discovery for %s to %s", DEVICE_NAME, HA_DISCOVERY_TOPIC)
 
 
 def _set_state(client, new_state):
     global device_state
-    device_state = bool(new_state)
-    _publish_state(client)
+    with surveillance.lock:
+        device_state = bool(new_state)
+        _publish_state(client)
 
 
 def _handle_json_command(client, payload):
@@ -100,7 +129,7 @@ def _handle_json_command(client, payload):
     _set_state(client, state_value)
 
 
-def on_message(client, userdata, msg):
+def _handle_message(client, userdata, msg):
     try:
         payload = msg.payload.decode(errors="replace").strip()
         if msg.topic in {POWER_TOPIC, SET_TOPIC}:
@@ -117,12 +146,24 @@ def on_message(client, userdata, msg):
         logging.exception("Unhandled error in MQTT message handler for %s.", DEVICE_NAME)
 
 
+def on_message(client, userdata, msg):
+    kind = COMMAND_KINDS.get(msg.topic)
+    if kind is None:
+        return
+    with surveillance.lock:
+        surveillance.command_received(kind)
+        try:
+            _handle_message(client, userdata, msg)
+        finally:
+            surveillance.update_state()
+
+
 def on_connect(client, userdata, flags, rc, properties=None):
     if rc == 0:
         logging.info("Connected to MQTT broker for %s.", DEVICE_NAME)
         for topic in [POWER_TOPIC, SET_TOPIC, HA_COMMAND_TOPIC]:
-            client.subscribe(topic)
-            logging.info("Subscribed to %s", topic)
+            if surveillance.subscribe(client, topic):
+                logging.info("Requested subscription to %s", topic)
         _publish_discovery(client)
         _set_state(client, False)
     else:
@@ -156,17 +197,18 @@ def main():
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
 
-    logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
-    client.connect(MQTT_BROKER, MQTT_PORT)
-    logging.info("Virtual device service running for %s.", DEVICE_NAME)
-
+    retry_state = start_sync_surveillance(client, surveillance)
     try:
-        client.loop_forever()
+        logging.info("Connecting to MQTT broker at %s...", MQTT_BROKER)
+        client.connect_async(MQTT_BROKER, MQTT_PORT)
+        logging.info("Virtual device service running for %s.", DEVICE_NAME)
+        client.loop_forever(retry_first_connection=True)
     except SystemExit:
         pass
     except KeyboardInterrupt:
         logging.info("Shutting down %s...", DEVICE_NAME)
     finally:
+        stop_sync_surveillance(surveillance, retry_state)
         client.disconnect()
 
 
