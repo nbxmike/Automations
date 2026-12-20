@@ -51,6 +51,8 @@ WEATHER_MAX_AGE_SECONDS = 3600
 POWER_COMMAND_TOPICS = [
     "cmnd/wyzeParkingTree/POWER1",
     "cmnd/wyzeParkingTree/POWER2",
+    "cmnd/wyzeFrontYard/POWER1",
+    "cmnd/wyzeFrontYard/POWER2",
 ]
 GARDEN_LIGHTS_SET_TOPIC = "zigbee2mqtt/GardenLights/set"
 GARDEN_PATH_SET_TOPIC = "zigbee2mqtt/gardenPath/set"
@@ -153,7 +155,7 @@ def _get_outdoor_temperature_f():
 
 
 def send_sunset_on_command(client):
-    """Send ON commands to both Wyze relays and selected Zigbee lights."""
+    """Send ON commands to both parking and front-yard Wyze relays and selected Zigbee lights."""
     for topic in POWER_COMMAND_TOPICS:
         publish_work(client, topic, "ON", surveillance, retain=False)
         logging.info(f"Attempted sunset ON command to {topic}")

@@ -62,6 +62,11 @@ BACKDOOR_LIGHT_SET_TOPIC = "zigbee2mqtt/BackDoor/set"
 BACKDOOR_LIGHT_STATE_TOPIC = "zigbee2mqtt/BackDoor"
 POWER1_ON_TOPIC = "cmnd/wyzeParkingTree/POWER1"
 POWER1_STATE_TOPIC = "stat/wyzeParkingTree/POWER1"
+FRONTYARD_POWER_TOPICS = {
+    "cmnd/wyzeFrontYard/POWER1": "stat/wyzeFrontYard/POWER1",
+    "cmnd/wyzeFrontYard/POWER2": "stat/wyzeFrontYard/POWER2",
+}
+FRONTYARD_POWER_STATE_TOPICS = tuple(FRONTYARD_POWER_TOPICS.values())
 DEVICE_STATE_TOPICS = (
     STRIP_STATE_TOPICS
     + [
@@ -70,6 +75,7 @@ DEVICE_STATE_TOPICS = (
         GARDEN_PATH_STATE_TOPIC,
         BACKDOOR_LIGHT_STATE_TOPIC,
         POWER1_STATE_TOPIC,
+        *FRONTYARD_POWER_STATE_TOPICS,
     ]
 )
 
@@ -269,6 +275,13 @@ def send_early_morning_on_command(client):
         logging.info(f"Attempted early-morning ON command to {POWER1_ON_TOPIC}")
     else:
         logging.info(f"Leaving first Wyze plug outlet already ON: {POWER1_STATE_TOPIC}")
+
+    for topic, state_topic in FRONTYARD_POWER_TOPICS.items():
+        if device_state.get(state_topic) is not True:
+            publish_work(client, topic, "ON", surveillance, retain=False)
+            logging.info(f"Attempted early-morning ON command to {topic}")
+        else:
+            logging.info(f"Leaving Wyze front-yard outlet already ON: {state_topic}")
 
 
 def on_message(client, userdata, msg):

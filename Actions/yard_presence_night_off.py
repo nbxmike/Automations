@@ -40,10 +40,18 @@ LATITUDE: Optional[float] = 42.61281053611971
 LONGITUDE: Optional[float] = -70.68931574583688
 
 POWER1_OFF_TOPIC = "cmnd/wyzeParkingTree/POWER1"
+FRONTYARD_POWER_OFF_TOPICS = (
+    "cmnd/wyzeFrontYard/POWER1",
+    "cmnd/wyzeFrontYard/POWER2",
+)
 BACKDOOR_LIGHT_SET_TOPIC = "zigbee2mqtt/BackDoor/set"
 
 POWER1_STATE_TOPIC = "stat/wyzeParkingTree/POWER1"
 POWER2_STATE_TOPIC = "stat/wyzeParkingTree/POWER2"
+FRONTYARD_POWER_STATE_TOPICS = (
+    "stat/wyzeFrontYard/POWER1",
+    "stat/wyzeFrontYard/POWER2",
+)
 BACKDOOR_STATE_TOPIC = "zigbee2mqtt/BackDoor"
 
 OVERRIDE_POWER_TOPICS = (
@@ -70,6 +78,7 @@ phone_everyone_true_since: Optional[datetime] = None
 
 power1_is_on: Optional[bool] = None
 power2_is_on: Optional[bool] = None
+frontyard_power_is_on = {topic: None for topic in FRONTYARD_POWER_STATE_TOPICS}
 backdoor_is_on: Optional[bool] = None
 
 countdown_started_at: Optional[datetime] = None
@@ -178,7 +187,12 @@ def _override_blocks_shutdown() -> bool:
 def _outside_lights_on() -> bool:
     # POWER2 can also indicate outside lighting activity even though this script
     # only commands POWER1 OFF to stay aligned with midnight behavior.
-    return bool(power1_is_on or power2_is_on or backdoor_is_on)
+    return bool(
+        power1_is_on
+        or power2_is_on
+        or any(frontyard_power_is_on.values())
+        or backdoor_is_on
+    )
 
 
 def _eligible_to_countdown() -> bool:
@@ -192,9 +206,13 @@ def _eligible_to_countdown() -> bool:
 
 
 def send_outside_lights_off(client):
-    """Turn off the same targets as midnight automation: POWER1 and BackDoor."""
+    """Turn off the same parking/front-yard targets and BackDoor."""
     publish_work(client, POWER1_OFF_TOPIC, "OFF", surveillance, retain=False)
     logging.info(f"Attempted OFF command to {POWER1_OFF_TOPIC} (first outlet only)")
+
+    for topic in FRONTYARD_POWER_OFF_TOPICS:
+        publish_work(client, topic, "OFF", surveillance, retain=False)
+        logging.info(f"Attempted OFF command to {topic}")
 
     backdoor_payload = json.dumps({"state": "OFF"})
     publish_work(client, BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, surveillance, retain=False)
@@ -313,6 +331,16 @@ def on_message(client, userdata, msg):
                 _start_or_restart_countdown("POWER2 turned ON")
             return
 
+        if msg.topic in FRONTYARD_POWER_STATE_TOPICS:
+            value = _normalize_bool(payload)
+            if value is None:
+                return
+            was_on = frontyard_power_is_on[msg.topic] is True
+            frontyard_power_is_on[msg.topic] = value
+            if value and not was_on and _eligible_to_countdown():
+                _start_or_restart_countdown(f"{msg.topic} turned ON")
+            return
+
         if msg.topic == BACKDOOR_STATE_TOPIC:
             value = _extract_backdoor_on(payload)
             if value is None:
@@ -335,6 +363,7 @@ def on_connect(client, userdata, flags, rc, properties=None):
             PHONE_EVERYONE_TOPIC,
             POWER1_STATE_TOPIC,
             POWER2_STATE_TOPIC,
+            *FRONTYARD_POWER_STATE_TOPICS,
             BACKDOOR_STATE_TOPIC,
         ):
             if surveillance.subscribe(client, topic):

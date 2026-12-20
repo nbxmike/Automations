@@ -38,6 +38,10 @@ LONGITUDE: Optional[float] = -70.68931574583688
 
 # Tasmota dual-outlet command topics. Only POWER1 is toggled off.
 POWER1_OFF_TOPIC = "cmnd/wyzeParkingTree/POWER1"
+FRONTYARD_POWER_OFF_TOPICS = (
+    "cmnd/wyzeFrontYard/POWER1",
+    "cmnd/wyzeFrontYard/POWER2",
+)
 BACKDOOR_LIGHT_SET_TOPIC = "zigbee2mqtt/BackDoor/set"
 OVERRIDE_POWER_TOPICS = (
     "stat/arrivalOverride/POWER",
@@ -136,6 +140,10 @@ def send_power1_off(client):
     """Turn off the first outlet and BackDoor Zigbee light."""
     publish_work(client, POWER1_OFF_TOPIC, "OFF", surveillance, retain=False)
     logging.info(f"Attempted OFF command to {POWER1_OFF_TOPIC} (first outlet only)")
+
+    for topic in FRONTYARD_POWER_OFF_TOPICS:
+        publish_work(client, topic, "OFF", surveillance, retain=False)
+        logging.info(f"Attempted OFF command to {topic}")
 
     backdoor_payload = json.dumps({"state": "OFF"})
     publish_work(client, BACKDOOR_LIGHT_SET_TOPIC, backdoor_payload, surveillance, retain=False)

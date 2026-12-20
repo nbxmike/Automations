@@ -38,6 +38,8 @@ LONGITUDE: Optional[float] = -70.68931574583688
 POWER_COMMAND_TOPICS = [
     "cmnd/wyzeParkingTree/POWER1",
     "cmnd/wyzeParkingTree/POWER2",
+    "cmnd/wyzeFrontYard/POWER1",
+    "cmnd/wyzeFrontYard/POWER2",
 ]
 GARDEN_LIGHTS_SET_TOPIC = "zigbee2mqtt/GardenLights/set"
 GARDEN_PATH_SET_TOPIC = "zigbee2mqtt/gardenPath/set"
@@ -97,7 +99,7 @@ def _get_today_sunrise():
 
 
 def send_sunrise_off_command(client):
-    """Send OFF commands to both Wyze relays and selected Zigbee lights."""
+    """Send OFF commands to both parking and front-yard Wyze relays and selected Zigbee lights."""
     for topic in POWER_COMMAND_TOPICS:
         publish_work(client, topic, "OFF", surveillance, retain=False)
         logging.info(f"Attempted sunrise OFF command to {topic}")

@@ -461,6 +461,8 @@ class ActionBaselineTests(unittest.TestCase):
             "Dimmer 50; CT 500",
         )
         self.assertEqual(messages["cmnd/wyzeParkingTree/POWER1"], "ON")
+        self.assertEqual(messages["cmnd/wyzeFrontYard/POWER1"], "ON")
+        self.assertEqual(messages["cmnd/wyzeFrontYard/POWER2"], "ON")
 
         already_on = RecordingClient()
         module.device_state["zigbee2mqtt/Fridge LED Strip"] = True
@@ -508,6 +510,8 @@ class ActionBaselineTests(unittest.TestCase):
     def test_midnight_and_night_shutdown_keep_the_same_targets(self):
         expected = [
             ("cmnd/wyzeParkingTree/POWER1", "OFF"),
+            ("cmnd/wyzeFrontYard/POWER1", "OFF"),
+            ("cmnd/wyzeFrontYard/POWER2", "OFF"),
             ("zigbee2mqtt/BackDoor/set", '{"state": "OFF"}'),
         ]
         for path, function_name in (
@@ -532,6 +536,8 @@ class ActionBaselineTests(unittest.TestCase):
             messages["cmnd/wyzeParkingTree/POWER1"],
             "OFF",
         )
+        self.assertEqual(messages["cmnd/wyzeFrontYard/POWER1"], "OFF")
+        self.assertEqual(messages["cmnd/wyzeFrontYard/POWER2"], "OFF")
         self.assertEqual(
             messages["zigbee2mqtt/GardenLights/set"],
             '{"state": "OFF"}',
@@ -546,6 +552,9 @@ class ActionBaselineTests(unittest.TestCase):
         client = RecordingClient()
         with patch.object(module, "_get_outdoor_temperature_f", return_value=50):
             module.send_sunset_on_command(client)
+        messages = {topic: payload for topic, payload, _ in client.messages}
+        self.assertEqual(messages["cmnd/wyzeFrontYard/POWER1"], "ON")
+        self.assertEqual(messages["cmnd/wyzeFrontYard/POWER2"], "ON")
         backdoor = next(
             json.loads(payload)
             for topic, payload, _ in client.messages
