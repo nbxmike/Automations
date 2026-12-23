@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Routes christmasTreeGhostly on/off commands to the ikea3_0d1b Zigbee2MQTT light.
+# Routes christmasTreeGhostly on/off commands to both Christmas tree Zigbee2MQTT lights.
 import json
 import logging
 import socket
@@ -11,12 +11,20 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from automation_credentials import MQTT_BROKER, MQTT_PORT, MQTT_PASS, MQTT_USER
-from automation_surveillance_support import RouterSurveillance, start_router_surveillance, stop_router_surveillance
 from paho.mqtt import client as mqtt_client
 
+from automation_credentials import MQTT_BROKER, MQTT_PASS, MQTT_PORT, MQTT_USER
+from automation_surveillance_support import (
+    RouterSurveillance,
+    start_router_surveillance,
+    stop_router_surveillance,
+)
+
 VIRTUAL_NAME = "christmasTreeGhostly"
-ZIGBEE2MQTT_SET_TOPIC = "zigbee2mqtt/ikea3_0d1b/set"
+ZIGBEE2MQTT_SET_TOPICS = (
+    "zigbee2mqtt/ikea3_0d1b/set",
+    "zigbee2mqtt/ikea4-048f/set",
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 
@@ -52,13 +60,14 @@ def _normalize_bool(value):
 
 def _publish_state(client, source_topic: str, state: bool):
     payload = json.dumps({"state": "ON" if state else "OFF"})
-    surveillance.publish_forward(client, ZIGBEE2MQTT_SET_TOPIC, payload)
-    logging.info(
-        "Forwarding attempt %s -> %s payload=%s",
-        source_topic,
-        ZIGBEE2MQTT_SET_TOPIC,
-        payload,
-    )
+    for destination_topic in ZIGBEE2MQTT_SET_TOPICS:
+        surveillance.publish_forward(client, destination_topic, payload)
+        logging.info(
+            "Forwarding attempt %s -> %s payload=%s",
+            source_topic,
+            destination_topic,
+            payload,
+        )
 
 
 def route_christmas_tree_spectre_command(client, topic: str, payload: str):
