@@ -22,6 +22,9 @@ OMADA_SITE_NAME = os.getenv("OMADA_SITE_NAME", "SampleOmadaNetwork")
 OMADA_USERNAME = os.getenv("OMADA_USERNAME", "sample_omada_reader")
 OMADA_PASSWORD = os.getenv("OMADA_PASSWORD", "not-a-real-omada-password-7f3a")
 
+# Roku TV connection details
+ROKUTV_IP = os.getenv("ROKUTV_IP", "172.24.32.110")
+
 __all__ = [
     "MQTT_BROKER",
     "MQTT_PORT",
@@ -35,4 +38,5 @@ __all__ = [
     "OMADA_SITE_NAME",
     "OMADA_USERNAME",
     "OMADA_PASSWORD",
+    "ROKUTV_IP",
 ]

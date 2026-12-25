@@ -389,7 +389,31 @@ MQTT topics for `kitchenGhostly`:
 sudo ./install_dependencies.sh
 ```
 
-Installs everything the automations need. It uses APT packages (`python3`, `python3-paho-mqtt`, `python3-astral`) and is safe to run again. It exits with an error if it isn't run with `sudo`.
+Installs everything the automations need. It uses APT packages (`python3`, `python3-paho-mqtt`, `python3-requests`, `python3-astral`) and is safe to run again. It exits with an error if it isn't run with `sudo`.
+
+The Roku router additionally requires the Roku TV ECP endpoint to be reachable
+on the automation host (normally TCP port 8060). Set `ROKUTV_IP` in the root
+`automation_credentials.py`. Install and start its unit with:
+
+```sh
+sudo ./install_services.sh opus_roku_router
+```
+
+The unit publishes MQTT discovery at
+`homeassistant/light/roku_livingroom_hdmi1/light/config` for HA/diyHue-style
+MQTT discovery and requires the MQTT broker settings in
+`automation_credentials.py`.
+
+The paired `opus_roku_router.py`/`opus_roku_router.service` files are discovered
+by `Tools/build_surveillance_service_list.py`. Rebuild the surveillance service
+list after installing or removing services:
+
+```sh
+python3 Tools/build_surveillance_service_list.py
+```
+
+Enable `opus_roku_router` in the resulting
+`~/.config/automation_surveillance/services.json` when it should be polled.
 
 ### `install_services.sh` (sudo required)
 

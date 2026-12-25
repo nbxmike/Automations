@@ -35,7 +35,7 @@ Runtime credentials are supplied through a local `automation_credentials.py` mod
 
 For installation prerequisites, the configuration template, service commands, Android Wi-Fi MAC guidance, and maintenance procedures, see [AUTOMATION_INSTRUCTIONS.md](AUTOMATION_INSTRUCTIONS.md). Omada-specific setup and permissions are also documented in [OMADA_SETUP.md](OMADA_SETUP.md) and [OMADA_PERMISSION_CHECKLIST.md](OMADA_PERMISSION_CHECKLIST.md).
 
-The dependency installer uses the host's APT packages for Python, Paho MQTT, and Astral. Install dependencies before enabling services. The detailed instructions describe the expected `/home/pi/automations` deployment path, directory layout, virtual-device MQTT topics, and service installation workflow.
+The dependency installer uses the host's APT packages for Python, Paho MQTT, Requests, and Astral. Install dependencies before enabling services. The detailed instructions describe the expected `/home/pi/automations` deployment path, directory layout, virtual-device MQTT topics, and service installation workflow.
 
 ## Second Machine Setup (VS Code)
 
