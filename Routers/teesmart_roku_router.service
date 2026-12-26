@@ -1,0 +1,18 @@
+# Runs teesmart_roku_router.py on the selected Raspberry Pi user.
+[Unit]
+Description=TeeSmart Roku HDMI 2 MQTT router
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/automations
+ExecStart=/usr/bin/python3 /home/pi/automations/Routers/teesmart_roku_router.py
+Restart=on-failure
+RestartSec=5s
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/home/pi/automations
+
+[Install]
+WantedBy=multi-user.target

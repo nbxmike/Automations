@@ -397,22 +397,25 @@ on the automation host (normally TCP port 8060). Set `ROKUTV_IP` in the root
 
 ```sh
 sudo ./install_services.sh opus_roku_router
+sudo ./install_services.sh teesmart_roku_router
 ```
 
-The unit publishes MQTT discovery at
+The units publish MQTT discovery at
 `homeassistant/light/roku_livingroom_hdmi1/light/config` for HA/diyHue-style
-MQTT discovery and requires the MQTT broker settings in
+MQTT discovery and
+`homeassistant/light/teesmart_roku_hdmi2/light/config`. Opus activates HDMI 1;
+TeeSmart activates HDMI 2. Both require the Roku IP and MQTT broker settings in
 `automation_credentials.py`.
 
-The paired `opus_roku_router.py`/`opus_roku_router.service` files are discovered
-by `Tools/build_surveillance_service_list.py`. Rebuild the surveillance service
+The paired Roku router `.py`/`.service` files are discovered by
+`Tools/build_surveillance_service_list.py`. Rebuild the surveillance service
 list after installing or removing services:
 
 ```sh
 python3 Tools/build_surveillance_service_list.py
 ```
 
-Enable `opus_roku_router` in the resulting
+Enable `opus_roku_router` and `teesmart_roku_router` in the resulting
 `~/.config/automation_surveillance/services.json` when it should be polled.
 
 ### `install_services.sh` (sudo required)

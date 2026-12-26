@@ -36,6 +36,7 @@ python_files=(
     "Routers/outdoor_spectre_router.py"
     "Routers/christmasTree_spectre_router.py"
     "Routers/opus_roku_router.py"
+    "Routers/teesmart_roku_router.py"
     "Actions/default_color_temp.py"
     "Actions/kitchen_dimming.py"
     "Actions/kitchen_early_morning_on.py"

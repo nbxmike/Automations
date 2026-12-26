@@ -175,6 +175,40 @@ def publish_state(client: mqtt.Client, is_on: bool, force: bool = False):
             logging.info(f"Published {STAT_TOPIC} -> {state_str}")
 
 
+def extract_command_state(raw_payload: str):
+    """Extract ON/OFF from plain or JSON MQTT command payloads."""
+    text = raw_payload.strip()
+    if not text:
+        return None
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        data = None
+
+    if isinstance(data, dict):
+        state = next(
+            (value for key, value in data.items() if str(key).upper() == "STATE"),
+            None,
+        )
+    else:
+        state = text
+
+    if isinstance(state, bool):
+        return "ON" if state else "OFF"
+    if isinstance(state, (int, float)) and not isinstance(state, bool):
+        if state in (0, 1):
+            return "ON" if state == 1 else "OFF"
+        return None
+    if isinstance(state, str):
+        normalized = state.strip().upper()
+        if normalized in ("ON", "1", "TRUE", "YES"):
+            return "ON"
+        if normalized in ("OFF", "0", "FALSE", "NO"):
+            return "OFF"
+    return None
+
+
 def on_connect(client, userdata, flags, reason_code, properties=None):
     reason_value = getattr(reason_code, "value", reason_code)
     logging.info(
@@ -198,18 +232,19 @@ def on_message(client, userdata, msg):
         client.publish(CMD_TOPIC, payload=b"", qos=1, retain=True)
         return
 
-    payload = msg.payload.decode("utf-8", errors="ignore").strip().upper()
+    payload = msg.payload.decode("utf-8", errors="ignore").strip()
     logging.info(f"Received {msg.topic}: {payload}")
+    command_state = extract_command_state(payload)
 
-    if payload in ("ON", "1", "TRUE"):
+    if command_state == "ON":
         surveillance.command_received("power_on")
         active = turn_on_hdmi1()
         publish_state(client, active, force=True)
-    elif payload in ("OFF", "0", "FALSE"):
+    elif command_state == "OFF":
         surveillance.command_received("power_off")
         active = turn_off_tv()
         publish_state(client, active, force=True)
-    elif payload == "":
+    elif not payload:
         publish_state(client, is_roku_on_hdmi1(), force=True)
 
 
